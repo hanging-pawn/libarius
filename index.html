@@ -2936,6 +2936,98 @@ const Calc = {
     return rezept.phasen.flatMap(p => p.zutaten);
   },
 
+  // LIBAR-183/REQ-210: Zutatenverzeichnis fuers Etikett. Reine Funktion (kein DOM, kein Netz):
+  // alle Phasen zusammengefasst, gleiche Zutat (nameKey, sonst normierter Name) summiert,
+  // absteigend nach Gewicht, bei gleichem Gewicht alphabetisch. Zutaten ohne positives Gewicht
+  // (z.B. kaputtes "prozent") stehen nicht im Verzeichnis. anteil = Gewicht / Summe aller Zutaten.
+  zutatenverzeichnis(rezept, faktor){
+    const f = (typeof faktor === "number" && Number.isFinite(faktor) && faktor > 0) ? faktor : 1;
+    const posten = new Map();
+    ((rezept && rezept.phasen) || []).forEach(p => (p.zutaten || []).forEach(z => {
+      const g = Calc.mengeG(z, rezept.basisMengeG, f);
+      if(!(g > 0)) return;
+      const name = String(z.name == null ? "" : z.name).trim();
+      const key = z.nameKey || name.toLowerCase();
+      if(!posten.has(key)) posten.set(key, { bezeichnung: name, g: 0 });
+      posten.get(key).g += g;
+    }));
+    const liste = [...posten.values()];
+    const summe = liste.reduce((a, x) => a + x.g, 0);
+    liste.sort((a, b) => (Math.abs(a.g - b.g) > 1e-9 ? b.g - a.g : a.bezeichnung.localeCompare(b.bezeichnung, "de")));
+    return liste.map(x => ({ bezeichnung: x.bezeichnung, gewichtG: Math.round(x.g * 100) / 100,
+      anteil: Math.round((x.g / summe) * 10000) / 10000 }));
+  },
+
+  // LIBAR-183: Austauschformat etikett/1 (Spec: Projekte/Libarius/04_Implementierung/
+  // 2026-11-28_Spec_Etikett-Austauschformat.md, Schema: etikett-1.schema.json). "jetzt" ist ein
+  // ISO-Zeitstempel und kommt von aussen, damit der Export sonst deterministisch bleibt.
+  etikettExport(rezept, faktor, jetzt){
+    const f = (typeof faktor === "number" && Number.isFinite(faktor) && faktor > 0) ? faktor : 1;
+    return {
+      format: "etikett/1",
+      sachbezeichnung: rezept.name,
+      zutaten: Calc.zutatenverzeichnis(rezept, f),
+      herkunft: { system: "libarius", rezeptId: rezept.id == null ? null : String(rezept.id),
+        rezeptName: rezept.name, faktor: f, erzeugt: jetzt }
+    };
+  },
+
+  ETIKETT_SCHEMA: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    $id: "etikett/1",
+    title: "Etikett-Austauschformat etikett/1",
+    type: "object",
+    required: ["format", "sachbezeichnung", "zutaten", "herkunft"],
+    properties: {
+      format: { const: "etikett/1" },
+      sachbezeichnung: { type: "string", minLength: 1 },
+      zutaten: { type: "array", items: { type: "object",
+        required: ["bezeichnung", "gewichtG", "anteil"], additionalProperties: false,
+        properties: {
+          bezeichnung: { type: "string", minLength: 1 },
+          gewichtG: { type: "number", exclusiveMinimum: 0 },
+          anteil: { type: "number", exclusiveMinimum: 0, maximum: 1 } } } },
+      herkunft: { type: "object", required: ["system", "rezeptName", "faktor", "erzeugt"],
+        properties: {
+          system: { const: "libarius" },
+          rezeptId: { type: ["string", "null"] },
+          rezeptName: { type: "string", minLength: 1 },
+          faktor: { type: "number", exclusiveMinimum: 0 },
+          erzeugt: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$" } } }
+    }
+  },
+
+  // Kleiner Pruefer fuer den Teil von JSON Schema, den ETIKETT_SCHEMA nutzt (type, const, required,
+  // properties, additionalProperties:false, items, minLength, pattern, exclusiveMinimum, maximum).
+  // Liefert die Liste der Verstoesse (leer = gueltig).
+  schemaFehler(schema, wert, pfad){
+    const pf = pfad || "$", fe = [];
+    const typ = w => w === null ? "null" : Array.isArray(w) ? "array" : (typeof w === "number" && Number.isFinite(w)) ? "number" : typeof w;
+    if(schema.const !== undefined && wert !== schema.const) fe.push(pf + ": const");
+    if(schema.type){
+      const erlaubt = [].concat(schema.type);
+      if(!erlaubt.includes(typ(wert))){ fe.push(pf + ": type"); return fe; }
+    }
+    if(typeof wert === "string"){
+      if(schema.minLength != null && wert.length < schema.minLength) fe.push(pf + ": minLength");
+      if(schema.pattern && !new RegExp(schema.pattern).test(wert)) fe.push(pf + ": pattern");
+    }
+    if(typeof wert === "number"){
+      if(schema.exclusiveMinimum != null && !(wert > schema.exclusiveMinimum)) fe.push(pf + ": exclusiveMinimum");
+      if(schema.maximum != null && wert > schema.maximum) fe.push(pf + ": maximum");
+    }
+    if(Array.isArray(wert) && schema.items) wert.forEach((x, i) => fe.push(...Calc.schemaFehler(schema.items, x, pf + "[" + i + "]")));
+    if(wert && typeof wert === "object" && !Array.isArray(wert)){
+      (schema.required || []).forEach(k => { if(!(k in wert)) fe.push(pf + "." + k + ": required"); });
+      const eig = schema.properties || {};
+      Object.keys(wert).forEach(k => {
+        if(eig[k]) fe.push(...Calc.schemaFehler(eig[k], wert[k], pf + "." + k));
+        else if(schema.additionalProperties === false) fe.push(pf + "." + k + ": additionalProperties");
+      });
+    }
+    return fe;
+  },
+
   // AP-0302/B2: Einkaufsliste = Zutaten ueber alle Phasen ZUSAMMENGEFASST (AP-0201 §1) —
   // wer einkauft, fragt nicht nach der Phase, nur nach der Gesamtmenge je Zutat.
   // Gruppiert nach nameKey (dieselbe Alias-Aufloesung wie ueberall sonst), Einheit
@@ -6866,6 +6958,7 @@ const View = {
 
       <div class="actions noprint">
         <button class="ghost" id="btnExport">Exportieren</button>
+        <button class="ghost" id="btnEtikett" title="Zutatenverzeichnis als Datei fürs Etikett (etikett/1)">Etikett</button>
         <button class="ghost" id="btnDruck">Drucken / PDF</button>
         ${Store.entwOverlayOffen ? "" : `<button class="ghost" id="btnEntwOeffnen" title="${esc(entwTitel)}">${entwLabel}</button>`}
         <button class="ghost" id="btnZurueck">Rezept schliessen</button>
@@ -6939,6 +7032,7 @@ const View = {
     el("#btnDruck").addEventListener("click", () => View.drucken());
     el("#btnZurueck").addEventListener("click", () => App.schliessen());
     el("#btnExport").addEventListener("click", () => App.exportEinzeln());
+    el("#btnEtikett").addEventListener("click", () => App.exportEtikett());
     el("#btnRecherche") && el("#btnRecherche").addEventListener("click", () => App.rechercheOeffnen());
     // AP-0307: Verfahrensprotokoll-Formular — je nach Zustand entweder Anstoss-Button oder
     // Kernfelder + Feldsatz des Verfahrens + Speichern.
@@ -10053,7 +10147,44 @@ async function selfTest(){
       View.tabs.toString().includes("View.faktorText(t.faktor)") && !View.tabs.toString().includes('"×" + t.faktor')],
     ["LIBAR146-4 Zahlenfelder der Skalierung mit inputmode: zielBasis/zielPortionen numeric",
       View.rezept.toString().includes('id="zielBasis" type="number" inputmode="numeric"')
-        && View.rezept.toString().includes('id="zielPortionen" type="number" inputmode="numeric"')]
+        && View.rezept.toString().includes('id="zielPortionen" type="number" inputmode="numeric"')],
+    // LIBAR-183/REQ-210, 231, 301: Zutatenverzeichnis und etikett/1.
+    ...(() => {
+      const z = (name, prozent) => ({ name, nameKey: name.toLowerCase(), prozent, einheit:"g" });
+      const rz = { id:"R9", name:"Granola", basisMengeG:1000, portionen:1, phasen:[
+        { name:"Trocken", zutaten:[ z("Haferflocken", 0.40), z("Honig", 0.10), z("Mandeln", 0.05) ] },
+        { name:"Sirup",   zutaten:[ z("Honig", 0.15), z("Oel", 0.05) ] },
+        { name:"Finish",  zutaten:[ z("Honig", 0.05), z("Salz", 0.05), z("Anis", 0.05) ] } ] };
+      const sicher = fn => { try{ return fn(); }catch(e){ return { fehler:e }; } };
+      const v = sicher(() => Calc.zutatenverzeichnis(rz, 1));
+      const v2 = sicher(() => Calc.zutatenverzeichnis(rz, 2));
+      const e1 = sicher(() => Calc.etikettExport(rz, 1, "2026-11-28T10:00:00.000Z"));
+      const e2 = sicher(() => Calc.etikettExport(rz, 1, "2026-11-28T11:30:00.000Z"));
+      const ohneZeit = e => { const k = JSON.parse(JSON.stringify(e)); delete k.herkunft.erzeugt; return JSON.stringify(k); };
+      const fSchema = e => Calc.schemaFehler(Calc.ETIKETT_SCHEMA, JSON.parse(JSON.stringify(e)));
+      const q = Calc.zutatenverzeichnis.toString() + Calc.etikettExport.toString();
+      return [
+        ["LIBAR183-1 Honig in drei Phasen (100+150+50 g) ergibt eine Zeile mit Summe 300 g; drei Phasen, 6 Zutaten",
+          Array.isArray(v) && v.length === 6 && v.filter(x => x.bezeichnung === "Honig").length === 1
+            && nah(v.find(x => x.bezeichnung === "Honig").gewichtG, 300)],
+        ["LIBAR183-2 Reihenfolge absteigend nach Gewicht: Haferflocken 400, Honig 300, Mandeln/Oel/Salz/Anis je 50",
+          Array.isArray(v) && v.map(x => x.bezeichnung).slice(0, 2).join() === "Haferflocken,Honig"
+            && v.every((x, i) => i === 0 || v[i-1].gewichtG >= x.gewichtG)],
+        ["LIBAR183-3 gleich schwere Zutaten alphabetisch: Anis, Mandeln, Oel, Salz",
+          Array.isArray(v) && v.slice(2).map(x => x.bezeichnung).join() === "Anis,Mandeln,Oel,Salz"],
+        ["LIBAR183-4 anteil = Gewicht/Summe (Summe 900 g -> Honig 0.3333) und Faktor 2 verdoppelt Gewichte, nicht Anteile",
+          Array.isArray(v) && nah(v[1].anteil, 1/3) && Array.isArray(v2) && nah(v2[1].gewichtG, 600) && nah(v2[1].anteil, 1/3)],
+        ["LIBAR183-5 Export zweimal identisch ausser Zeitstempel; Zeitstempel selbst unterscheidet sich",
+          typeof e1 === "object" && !e1.fehler && ohneZeit(e1) === ohneZeit(e2) && e1.herkunft.erzeugt !== e2.herkunft.erzeugt],
+        ["LIBAR183-6 Export entspricht dem Schema etikett/1 (format, sachbezeichnung, zutaten, herkunft); kaputte Datei faellt durch",
+          fSchema(e1).length === 0 && e1.format === "etikett/1" && e1.sachbezeichnung === "Granola"
+            && fSchema({ ...e1, format:"etikett/2" }).length > 0
+            && fSchema({ ...e1, zutaten:[{ bezeichnung:"X", gewichtG:-1, anteil:0.1 }] }).length > 0
+            && fSchema({ ...e1, herkunft:{ ...e1.herkunft, erzeugt:"gestern" } }).length > 0],
+        ["LIBAR183-7 Zutatenverzeichnis/etikettExport rechnen ohne document und fetch",
+          !/\bdocument\b|\bfetch\b/.test(q)]
+      ];
+    })()
   ];
   const fehler = t.filter(x => !x[1]).map(x => x[0]);
   return { anzahl:t.length, fehler };
@@ -12507,6 +12638,14 @@ const App = {
     if(!Store.aktuellesRezept) return;
     App.downloadJSON(Import.alsExportAlle([Store.aktuellesRezept]),
       (Store.aktuellesRezept.name || "rezept").replace(/[^\w\-]+/g,"_") + ".rezept1.json");
+  },
+
+  // LIBAR-183: Etikett-Datei (etikett/1) des offenen Rezepts bei aktuellem Faktor.
+  exportEtikett(){
+    const rz = Store.aktuellesRezept;
+    if(!rz) return;
+    App.downloadJSON(Calc.etikettExport(rz, Store.faktor, new Date().toISOString()),
+      (rz.name || "rezept").replace(/[^\w\-]+/g,"_") + ".etikett1.json");
   },
 
   exportAlle(){
