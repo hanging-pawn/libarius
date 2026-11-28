@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "etikett/1",
+  "title": "Etikett-Austauschformat etikett/1",
+  "type": "object",
+  "required": [
+    "format",
+    "sachbezeichnung",
+    "zutaten",
+    "herkunft"
+  ],
+  "properties": {
+    "format": {
+      "const": "etikett/1"
+    },
+    "sachbezeichnung": {
+      "type": "string",
+      "minLength": 1
+    },
+    "zutaten": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "bezeichnung",
+          "gewichtG",
+          "anteil"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "bezeichnung": {
+            "type": "string",
+            "minLength": 1
+          },
+          "gewichtG": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "anteil": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1
+          }
+        }
+      }
+    },
+    "herkunft": {
+      "type": "object",
+      "required": [
+        "system",
+        "rezeptName",
+        "faktor",
+        "erzeugt"
+      ],
+      "properties": {
+        "system": {
+          "const": "libarius"
+        },
+        "rezeptId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rezeptName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "faktor": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "erzeugt": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+        }
+      }
+    }
+  }
+}
