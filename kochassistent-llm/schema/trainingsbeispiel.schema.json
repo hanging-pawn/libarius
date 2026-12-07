@@ -201,6 +201,10 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "antwort": {
+          "type": "string",
+          "description": "Antwort an die fragende Person in eigenen Worten; Pflichtinhalt bei aufgabe = wissen (LIBAR-113)"
+        },
         "kriterien": {
           "type": "array",
           "items": {

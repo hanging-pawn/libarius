@@ -55,6 +55,19 @@ Zerlegt eine Quelle aus `konfig/quellen.json` in typisierte Abschnitte mit Funds
 OCR von macOS (Vision, Fraktur-Nachkorrektur). Einheiten nach `konfig/einheiten.json` (Wert und
 Herkunft je Einheit). `--stichprobe <datei.md>` schreibt das Prüfblatt mit 50 Zufallsabschnitten.
 
+## Destillieren
+
+```bash
+.venv/bin/python -m kochassistent.destillation --quelle G1 --limit 20 [--modell <name>] [--anbieter lmstudio|cloud]
+```
+
+Das Lehrer-Modell (lokal über LM Studio) schreibt je Abschnitt höchstens ein Beispiel je Aufgabe (`bewerten`,
+`aendern`, `fehlerbild`, `wissen`) im Schema. Vier Prüfungen verwerfen, was nicht in der Quelle steht: Quellen
+(Beleg im Register, Stelle vorhanden, höchstens 50 gleiche Zeichen am Stück), echte Lösung (Zahlen mit Einheit,
+Ursache und Abhilfe stehen im Abschnitt), Denkweg (jede Stütze vorhanden, jede Rechnung nachgerechnet), Schema.
+Ausgabe nach `daten/destilliert/<lauf>/` (lokal): `beispiele.jsonl`, `verworfen.jsonl`, `protokoll.json` mit den
+Zahlen je Prüfung und Aufgabe. Ein Cloud-Lehrer lehnt Quellen mit Rechtsstatus `geschuetzt` ab (Exit 3).
+
 ## Trainingsbeispiele prüfen
 
 ```bash
