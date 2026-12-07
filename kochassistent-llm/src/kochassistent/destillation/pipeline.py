@@ -12,6 +12,9 @@ Quelle, Stelle, Bereich, Rechtsstatus und ID setzt die Pipeline selbst. Danach l
 Ausgabe nach `daten/destilliert/<lauf>/` (gitignored): `beispiele.jsonl` (behalten), `verworfen.jsonl` (mit
 Gründen je Prüfung), `protokoll.json` (Modell, Quellen, Zahlen je Prüfung und je Aufgabe).
 
+Halteliste (LIBAR-114): Abschnitte, Rezepte und Varianten aus `daten/splits/halteliste.json` gehören dem Goldset und
+werden nie ausgewählt (`waehle`); das Protokoll nennt, wie viele übersprungen wurden.
+
 Abfluss (REQ-109): Mit einem Cloud-Lehrer wird eine Quelle mit Rechtsstatus `geschuetzt` (oder unbekanntem
 Status) abgelehnt, bevor ein Abschnitt gelesen oder gesendet wird.
 """
@@ -30,6 +33,7 @@ from pathlib import Path
 
 from kochassistent.destillation import benchmark, pruefungen
 from kochassistent.destillation.qa import json_aus, schweiz
+from kochassistent.evaluation import halteliste as halteliste_modul
 
 PROJEKT = Path(__file__).resolve().parents[3]
 REGISTER = PROJEKT / "konfig" / "quellen.json"
@@ -57,9 +61,9 @@ def lade_abschnitte(quelle: str, roh: Path = ROH) -> list[dict]:
     return [json.loads(z) for z in pfad.read_text("utf-8").splitlines() if z.strip()]
 
 
-def waehle(abschnitte: list[dict], limit: int | None, seed: int) -> list[dict]:
-    """Nur trainingstaugliche Abschnitte, gemischt mit fester Saat, die ersten `limit`."""
-    gut = [a for a in abschnitte if a.get("training") and a.get("text", "").strip()]
+def waehle(abschnitte: list[dict], limit: int | None, seed: int, gehalten: set[str] | frozenset[str] = frozenset()) -> list[dict]:
+    """Nur trainingstaugliche Abschnitte ausserhalb der Halteliste, gemischt mit fester Saat, die ersten `limit`."""
+    gut = [a for a in abschnitte if a.get("training") and a.get("text", "").strip() and a["id"] not in gehalten]
     random.Random(seed).shuffle(gut)
     return gut[:limit] if limit else gut
 
@@ -227,7 +231,7 @@ def protokoll(lauf: str, modell: str, anbieter: str, quelle: str, eintrag: dict,
 
 def lauf(quelle: str, limit: int | None, adapter, modell: str, anbieter: str, lauf_name: str | None = None,
          seed: int = SAAT, parallel: int = 1, register_pfad: Path | None = None, roh: Path | None = None,
-         ziel: Path | None = None) -> dict:
+         ziel: Path | None = None, halteliste: Path | None = None) -> dict:
     register_pfad, roh, ziel = register_pfad or REGISTER, roh or ROH, ziel or DESTILLIERT
     register = lade_register(register_pfad)
     if quelle not in register:
@@ -236,7 +240,12 @@ def lauf(quelle: str, limit: int | None, adapter, modell: str, anbieter: str, la
     pruefe_abfluss(eintrag, quelle, getattr(adapter, "cloud", False))  # vor jedem Lesen und Senden
     alle = lade_abschnitte(quelle, roh)
     abschnitte = {quelle: {a["id"]: a for a in alle}}
-    ausgewaehlt = waehle(alle, limit, seed)
+    if not (halteliste or halteliste_modul.HALTELISTE).exists():
+        print(f"Warnung: keine Halteliste ({halteliste or halteliste_modul.HALTELISTE}) — es wird nichts für das Goldset zurückgehalten",
+              file=sys.stderr, flush=True)
+    gehalten = halteliste_modul.alle_ids(halteliste_modul.lade(halteliste))
+    uebersprungen = sorted(a["id"] for a in alle if a["id"] in gehalten and a.get("training") and a.get("text", "").strip())
+    ausgewaehlt = waehle(alle, limit, seed, gehalten)
     lauf_name = lauf_name or f"{quelle}-{datetime.now():%Y%m%d-%H%M%S}"
     aus = ziel / lauf_name
     aus.mkdir(parents=True, exist_ok=True)
@@ -259,6 +268,7 @@ def lauf(quelle: str, limit: int | None, adapter, modell: str, anbieter: str, la
             print(f"{i}/{len(ausgewaehlt)} · {time.monotonic() - t0:.0f} s"
                   + (f" · Fehler {e['fehler']}" if "fehler" in e else f" · {len(e['beispiele'])} Beispiele"), flush=True)
     p = protokoll(lauf_name, modell, anbieter, quelle, eintrag, ausgewaehlt, ergebnisse, time.monotonic() - t0, seed)
+    p["halteliste"] = {"ids": len(gehalten), "uebersprungen": len(uebersprungen)}
     (aus / "protokoll.json").write_text(json.dumps(p, ensure_ascii=False, indent=2) + "\n", "utf-8")
     return p
 

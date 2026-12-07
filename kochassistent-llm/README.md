@@ -68,6 +68,17 @@ Ursache und Abhilfe stehen im Abschnitt), Denkweg (jede Stütze vorhanden, jede 
 Ausgabe nach `daten/destilliert/<lauf>/` (lokal): `beispiele.jsonl`, `verworfen.jsonl`, `protokoll.json` mit den
 Zahlen je Prüfung und Aufgabe. Ein Cloud-Lehrer lehnt Quellen mit Rechtsstatus `geschuetzt` ab (Exit 3).
 
+## Goldset und Halteliste
+
+```bash
+.venv/bin/python -m kochassistent.evaluation.halteliste --bauen      # einmalig: daten/splits/halteliste.json (nur IDs)
+.venv/bin/python -m kochassistent.evaluation.goldset --tabelle       # eval/goldset/kern.jsonl prüfen, Abdeckung zeigen
+.venv/bin/python -m kochassistent.evaluation.ueberschneidung         # Exit 0 nur ohne gemeinsame ID mit dem Training
+```
+
+Die Halteliste nennt Abschnitte und Rezepte des Pilotbuchs, die nie ins Training gehen; die Destillation überspringt
+sie. Goldset und Halteliste bleiben lokal (gitignored), das Repo ist öffentlich.
+
 ## Trainingsbeispiele prüfen
 
 ```bash
