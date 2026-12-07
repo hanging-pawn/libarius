@@ -110,6 +110,11 @@ class Menge:
 
 
 def finde_mengen(text: str, quelle: str | None = None, tabelle: str = str(TABELLE)) -> list[Menge]:
+    return [menge for menge, _, _ in finde_mengen_mit_stelle(text, quelle, tabelle)]
+
+
+def finde_mengen_mit_stelle(text: str, quelle: str | None = None, tabelle: str = str(TABELLE)) -> list[tuple[Menge, int, int]]:
+    """Wie `finde_mengen`, je Menge zusätzlich Anfang und Ende im Text (für den Rezept-Wandler, LIBAR-107)."""
     muster, form_zu = _muster(tabelle)
     mengen = []
     for m in muster.finditer(text):
@@ -128,7 +133,7 @@ def finde_mengen(text: str, quelle: str | None = None, tabelle: str = str(TABELL
             markierung = "nicht_ueberfuehrbar_preis"
         elif e.groesse == "ofenstufe":
             markierung = "ofenstufe_ohne_temperatur"
-        mengen.append(Menge(m.group(0), von, bis, e.id, mw, mb, metr["einheit"] if metr else None, e.sicherheit, markierung))
+        mengen.append((Menge(m.group(0), von, bis, e.id, mw, mb, metr["einheit"] if metr else None, e.sicherheit, markierung), m.start(), m.end()))
     return mengen
 
 
