@@ -1,0 +1,402 @@
+{
+  "version": 1,
+  "beschreibung": "Feste Stichprobe für den Lehrer-Benchmark (LIBAR-109). Nur IDs und Metadaten, kein Text; der Text wird zur Laufzeit aus daten/roh/ und daten/korpus/ gelesen (kochassistent.destillation.stichprobe).",
+  "saat": 109,
+  "korpus": "v01",
+  "anzahl": 60,
+  "quellen": 41,
+  "je_art": {
+    "buch-historisch": 32,
+    "lehrbuch": 10,
+    "leitfaden": 6,
+    "artikel": 6,
+    "paper": 6
+  },
+  "je_rechtsstatus": {
+    "gemeinfrei": 32,
+    "offen": 22,
+    "geschuetzt": 6
+  },
+  "abschnitte": [
+    {
+      "id": "G1-0557",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Rezept"
+    },
+    {
+      "id": "G1-0481",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Rezept"
+    },
+    {
+      "id": "G1-0959",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Rezept"
+    },
+    {
+      "id": "G1-0938",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Rezept"
+    },
+    {
+      "id": "G1-1109",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Rezept"
+    },
+    {
+      "id": "G1-0167",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Rezept"
+    },
+    {
+      "id": "G1-0263",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Rezept"
+    },
+    {
+      "id": "G1-0480",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Rezept"
+    },
+    {
+      "id": "G1-1030",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Rezept"
+    },
+    {
+      "id": "G1-1020",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Rezept"
+    },
+    {
+      "id": "G1-0561",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Technik"
+    },
+    {
+      "id": "G1-1301",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Technik"
+    },
+    {
+      "id": "G1-1201",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Technik"
+    },
+    {
+      "id": "G1-0061",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Technik"
+    },
+    {
+      "id": "G1-1522",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Technik"
+    },
+    {
+      "id": "G1-0236",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Technik"
+    },
+    {
+      "id": "G1-1206",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Grundverhaeltnis"
+    },
+    {
+      "id": "G1-1070",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Grundverhaeltnis"
+    },
+    {
+      "id": "G1-0594",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Grundverhaeltnis"
+    },
+    {
+      "id": "G1-0003",
+      "quelle": "G1",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei",
+      "typ": "Warenkunde"
+    },
+    {
+      "id": "E23-k39b83036a7",
+      "quelle": "E23",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei"
+    },
+    {
+      "id": "E06-k78b51991a9",
+      "quelle": "E06",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei"
+    },
+    {
+      "id": "E08-k13cb73a2bf",
+      "quelle": "E08",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei"
+    },
+    {
+      "id": "E12-k7dc5d00aa1",
+      "quelle": "E12",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei"
+    },
+    {
+      "id": "D12-k858c663833",
+      "quelle": "D12",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei"
+    },
+    {
+      "id": "E24-k2ef2b905a2",
+      "quelle": "E24",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei"
+    },
+    {
+      "id": "E04-k91c84a3267",
+      "quelle": "E04",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei"
+    },
+    {
+      "id": "G5-k88a2fd3d2d",
+      "quelle": "G5",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei"
+    },
+    {
+      "id": "E03-k026466af4e",
+      "quelle": "E03",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei"
+    },
+    {
+      "id": "G7-k9b9a580814",
+      "quelle": "G7",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei"
+    },
+    {
+      "id": "E27-k1d0bdd2b79",
+      "quelle": "E27",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei"
+    },
+    {
+      "id": "E2-k315a06e82f",
+      "quelle": "E2",
+      "art": "buch-historisch",
+      "rechtsstatus": "gemeinfrei"
+    },
+    {
+      "id": "OL17-kce581debd3",
+      "quelle": "OL17",
+      "art": "lehrbuch",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "OL11E-kc49fb61e18",
+      "quelle": "OL11E",
+      "art": "lehrbuch",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "OL20-kbdb8dd9fbe",
+      "quelle": "OL20",
+      "art": "lehrbuch",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "OL24-k245c0ca2f7",
+      "quelle": "OL24",
+      "art": "lehrbuch",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "OL09-k1d56671d13",
+      "quelle": "OL09",
+      "art": "lehrbuch",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "OL03-k04dbe756e7",
+      "quelle": "OL03",
+      "art": "lehrbuch",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "OL11G-kebdb11b949",
+      "quelle": "OL11G",
+      "art": "lehrbuch",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "OL08-k637461edb3",
+      "quelle": "OL08",
+      "art": "lehrbuch",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "OL18-k9c3142b121",
+      "quelle": "OL18",
+      "art": "lehrbuch",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "OL10-kf24792b8f4",
+      "quelle": "OL10",
+      "art": "lehrbuch",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "LF14-k750e67d01c",
+      "quelle": "LF14",
+      "art": "leitfaden",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "LF06-k2a32e9bd27",
+      "quelle": "LF06",
+      "art": "leitfaden",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "LF03-k16b30740a3",
+      "quelle": "LF03",
+      "art": "leitfaden",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "LF10-kb0aae46c8f",
+      "quelle": "LF10",
+      "art": "leitfaden",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "LF07-k4bec064a92",
+      "quelle": "LF07",
+      "art": "leitfaden",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "LF12-k2c16567e2a",
+      "quelle": "LF12",
+      "art": "leitfaden",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "RI05-kc58d402776",
+      "quelle": "RI05",
+      "art": "artikel",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "RI19-k181daefa6e",
+      "quelle": "RI19",
+      "art": "artikel",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "RI10-k03c9b69450",
+      "quelle": "RI10",
+      "art": "artikel",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "EF08-k9b6e248085",
+      "quelle": "EF08",
+      "art": "artikel",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "KWX08-kf56d0d3022",
+      "quelle": "KWX08",
+      "art": "artikel",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "EF07-k64efa5c36e",
+      "quelle": "EF07",
+      "art": "artikel",
+      "rechtsstatus": "offen"
+    },
+    {
+      "id": "Survival-of-Listeria-monocytogenes-on-cooked-and-high-p_2023-ka145c8ee4e",
+      "quelle": "Survival-of-Listeria-monocytogenes-on-cooked-and-high-p_2023",
+      "art": "paper",
+      "rechtsstatus": "geschuetzt"
+    },
+    {
+      "id": "Evolution-of-the-morphological--structural--and-molecular-pr-k4cd1fee9f7",
+      "quelle": "Evolution-of-the-morphological--structural--and-molecular-pr",
+      "art": "paper",
+      "rechtsstatus": "geschuetzt"
+    },
+    {
+      "id": "L-proline-enrichment-of-bread-enhances-its-KFO--Assessment-o-k449e42f32a",
+      "quelle": "L-proline-enrichment-of-bread-enhances-its-KFO--Assessment-o",
+      "art": "paper",
+      "rechtsstatus": "geschuetzt"
+    },
+    {
+      "id": "Effect-of-water-in-oil-in-water--W-O-W--double-emulsions-to--ka480fdad3b",
+      "quelle": "Effect-of-water-in-oil-in-water--W-O-W--double-emulsions-to-",
+      "art": "paper",
+      "rechtsstatus": "geschuetzt"
+    },
+    {
+      "id": "A-new-ingredient--The-introduction-of-_2012_International-Jo-k35d4d45884",
+      "quelle": "A-new-ingredient--The-introduction-of-_2012_International-Jo",
+      "art": "paper",
+      "rechtsstatus": "geschuetzt"
+    },
+    {
+      "id": "Preparation-and-characterization-of-low-oil-absorption-corn--k59d4a31a6d",
+      "quelle": "Preparation-and-characterization-of-low-oil-absorption-corn-",
+      "art": "paper",
+      "rechtsstatus": "geschuetzt"
+    }
+  ]
+}
