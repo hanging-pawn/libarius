@@ -375,7 +375,12 @@ def main(argv: list[str] | None = None, adapter=None) -> int:
     if a.export_bewertung:
         exp = a.berichte / "Ausgaben-Bewertung.md"
         if exp.exists():
-            exp.rename(exp.with_name(f"{exp.name}.vor-{lauf}"))
+            sicherung = exp.with_name(f"{exp.name}.vor-{lauf}")
+            n = 2
+            while sicherung.exists():  # nie eine frühere Sicherung (Handarbeit) überschreiben
+                sicherung = exp.with_name(f"{exp.name}.vor-{lauf}-{n}")
+                n += 1
+            exp.rename(sicherung)
         exp.write_text(export_bewertung(z, {f["id"]: f for f in faelle}, ergebnisse), "utf-8")
         print(exp)
     g = z["kennzahlen"]["gesamt"]

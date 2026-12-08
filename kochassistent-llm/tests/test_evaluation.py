@@ -217,6 +217,15 @@ def test_lauf_schreibt_bericht_rohausgaben_und_export(ablage):
              "--destilliert", str(ablage / "destilliert"), "--halteliste", str(ablage / "halteliste.json"),
              "--berichte", str(ablage / "vault"), "--auswendig", "0"], adapter=modell)
     assert (ablage / "vault" / "Ausgaben-Bewertung.md.vor-2026-12-08_erfunden-modell-1").exists()
+    # dritter Export am selben Tag: die ausgefüllte Handbewertung (erste Sicherung) bleibt erhalten
+    sich1 = ablage / "vault" / "Ausgaben-Bewertung.md.vor-2026-12-08_erfunden-modell-1"
+    sich1.write_text("HANDARBEIT 40 Urteile", "utf-8")
+    ev.main(["--modell", "erfunden/modell-1", "--export-bewertung", "--goldset", str(ablage / "gold.jsonl"),
+             "--datum", "2026-12-08", "--eval", str(ablage / "eval"), "--roh", str(ablage / "roh"),
+             "--destilliert", str(ablage / "destilliert"), "--halteliste", str(ablage / "halteliste.json"),
+             "--berichte", str(ablage / "vault"), "--auswendig", "0"], adapter=modell)
+    assert sich1.read_text() == "HANDARBEIT 40 Urteile"
+    assert (ablage / "vault" / "Ausgaben-Bewertung.md.vor-2026-12-08_erfunden-modell-1-2").exists()
     zweiter = (ablage / "vault" / "2026-12-08_Evaluation_erfunden-modell-1.md").read_text()
     assert zweiter.count("`2026-12-08_erfunden-modell-1") >= 2  # Vergleich nennt beide Läufe
 
