@@ -266,5 +266,5 @@ einem Import derselben Datei, ergibt denselben Bestand (Rundlauf, geprüft im Se
 `Import.freitextZerlegen(text)` ist eine **regelbasierte Vorstufe**, kein Parser mit Anspruch auf
 Vollständigkeit: sie erkennt Mengen mit Einheit (`250 g`, `1.5 l`, `3 Stk`), Phasenüberschriften
 (kurze Zeile ohne Menge, meist grossgeschrieben oder mit Doppelpunkt) und nummerierte Schritte
-(`1.`, `2)` u. ä.). Was sie nicht sicher erkennt, bleibt leer — das Ergebnis geht unverändert in
+(`1.`, `2)` u. ä.). Eine Zeile ohne erkennbares Muster erscheint unverändert als Schritt (nächste Nummer der laufenden Phase); Felder, die sie nicht sicher bestimmt (z. B. Bäckerprozent), bleiben leer statt geraten. Das Ergebnis geht unverändert in
 denselben Prüf- und Vorschau-Dialog wie jeder andere Import.

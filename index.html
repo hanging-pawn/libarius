@@ -3828,7 +3828,7 @@ const Import = {
   // Regelbasierte Vorstufe (Umsetzungsschritt 7, FR-1209/Ausbau) — kein Anspruch auf
   // Vollstaendigkeit. Erkennt "<Menge> <Einheit> <Name>" als Zutat, kurze Zeilen ohne Menge als
   // Phasenueberschrift, "1." / "1)" am Zeilenanfang als nummerierten Schritt. Freitext liefert
-  // ABSOLUTE Mengen, keine Baeckerprozente — prozent bleibt bewusst null ("Unklares bleibt leer")
+  // ABSOLUTE Mengen, keine Baeckerprozente — prozent bleibt bewusst null (Feld leer, nicht geraten)
   // und die anschliessende Pruefung() zeigt exakt, was von Hand ergaenzt werden muss (Feld+Position).
   freitextZerlegen(text){
     const MENGE_RE = /^(\d+(?:[.,]\d+)?)\s*(g|kg|ml|l|stk)\b\s+(.+)$/i;
@@ -3849,8 +3849,11 @@ const Import = {
         aktuell.schritte.push({ nr: parseInt(mSchritt[1], 10), text: mSchritt[2].trim() });
       }else if(UEBERSCHRIFT_RE.test(zeile)){
         neuePhase(zeile);
+      }else{
+        // FR-1209/US-L6: eine Zeile ohne Muster geht nicht verloren, sie erscheint unveraendert als Schritt
+        if(!aktuell) neuePhase("Zubereitung");
+        aktuell.schritte.push({ nr: aktuell.schritte.length + 1, text: zeile });
       }
-      // alles andere ist nicht sicher zuordenbar und bleibt unberuecksichtigt (Prinzip §6b.4)
     }
     return {
       format: "rezept/1",
@@ -9127,6 +9130,13 @@ async function selfTest(){
     })(),
     // H2: Soll ohne Ist liefert keinen Schwund von 100 %, und Calc.kosten() rechnet bei einem
     // (weiterhin moeglichen) echten Schwund von 100 % nicht mehr durch 0.
+    ["FR-1209 Freitext: Zeile ohne Muster erscheint unveraendert als Schritt, prozent bleibt null",
+      (() => {
+        const ph = Import.freitextZerlegen("Teig\n500 g Mehl\nAlles gut verkneten und ruhen lassen, dann backen").rezepte[0].phasen;
+        const z = ph.flatMap(p => p.zutaten), st = ph.flatMap(p => p.schritte);
+        return z.length === 1 && z[0].prozent === null && st.length === 1 &&
+               st[0].text === "Alles gut verkneten und ruhen lassen, dann backen" && st[0].nr === 1;
+      })()],
     ["AP0303-3 H2 schwundEintrag(sollG, null) liefert null statt fälschlich 100 % Schwund",
                             Calc.schwundEintrag(1000, null) === null && Calc.schwundEintrag(1000, 900) !== null],
     ["AP0303-4 H2 Calc.kosten() mit Schwund 100 % rechnet nicht durch 0 (kein CHF Infinity)",
