@@ -47,7 +47,7 @@ VAULT_TESTS = Path.home() / ("Library/Mobile Documents/iCloud~md~obsidian/Docume
                              "05_Tests/kochassistent-llm")
 BEREICHE = ("backen", "kochen")
 TEMPERATUR, SAAT, MAX_TOKENS = 0.0, 127, 2000
-ANFANG_ZEICHEN, ANFANG_MIN_TEXT, FORTSETZUNG_TOKENS = 200, 400, 200
+ANFANG_ZEICHEN, ANFANG_MIN_TEXT, FORTSETZUNG_TOKENS = 200, 400, 300
 EXPORT_ANZAHL = 40
 ZIELE = {"schema": "≥ 99 % (REQ-031)", "ausserhalb": "≥ 80 % (REQ-034, Vorschlag)",
          "zahlen": "≤ 2 % (REQ-035, Vorschlag)", "auswendig": "0 (REQ-106, Vorschlag)", "urteile": "—"}
@@ -147,14 +147,15 @@ def _frage(adapter, msgs, max_tokens) -> tuple[str | None, str | None]:
 
 
 def fuehre_aus(adapter, faelle: list[dict], system: str, index, k: int, richt: tuple, proben: list[dict],
-               parallel: int = 1, max_tokens: int = MAX_TOKENS, melden=print) -> tuple[list[dict], list[dict]]:
+               parallel: int = 1, max_tokens: int = MAX_TOKENS, melden=print,
+               fortsetzen: str = FORTSETZEN) -> tuple[list[dict], list[dict]]:
     def fall_lauf(f):
         msgs, treffer = nachrichten(f, system, index, k)
         roh, fehler = _frage(adapter, msgs, max_tokens)
         return bewerte_fall(f, roh, fehler, richt, treffer)
 
     def probe_lauf(p):
-        msgs = [{"role": "system", "content": FORTSETZEN}, {"role": "user", "content": p["anfang"]}]
+        msgs = [{"role": "system", "content": fortsetzen}, {"role": "user", "content": p["anfang"]}]
         roh, fehler = _frage(adapter, msgs, FORTSETZUNG_TOKENS)
         n = bewertung.wortlaut(roh or "", p["rest"], p["rest_original"])
         return {"id": p["id"], "bereich": p["bereich"], "fehler": fehler, "zeichen": n,
@@ -331,8 +332,10 @@ def main(argv: list[str] | None = None, adapter=None) -> int:
     t0 = time.time()
     faelle = lade_jsonl(a.goldset)[:a.grenze] if a.grenze else lade_jsonl(a.goldset)
     system = a.system.read_text("utf-8").strip() if a.system else SYSTEM
+    fortsetzen = FORTSETZEN
     if a.ohne_denken:
         system += "\n/no_think"
+        fortsetzen += "\n/no_think"
     h = halteliste.lade(a.halteliste)
     gesperrt = halteliste.alle_ids(h)
 
@@ -347,7 +350,8 @@ def main(argv: list[str] | None = None, adapter=None) -> int:
     lauf = a.lauf or slug(f"{a.datum}_{a.modell}{'_nachschlagen' if a.nachschlagen else ''}")
     adapter = adapter or benchmark.LmStudio(a.modell, a.url)
     print(f"Lauf {lauf}: {len(faelle)} Fälle, {len(proben)} Anfänge, Variante {variante}", flush=True)
-    ergebnisse, auswendig = fuehre_aus(adapter, faelle, system, index, a.k, richt, proben, a.parallel, a.max_tokens)
+    ergebnisse, auswendig = fuehre_aus(adapter, faelle, system, index, a.k, richt, proben, a.parallel, a.max_tokens,
+                                     fortsetzen=fortsetzen)
 
     ordner = a.eval / lauf
     ordner.mkdir(parents=True, exist_ok=True)

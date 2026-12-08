@@ -20,7 +20,7 @@ Austauschformat `rezept/1` ([FORMAT.md](../FORMAT.md)) als Eingabe des Modells.
 |---|---|---|
 | `REQUIREMENTS.md` | Verweis auf die Anforderungen im Vault, Kurzfassung | ja |
 | `schema/` | Schema für Trainingsbeispiele und Ausgabeformat (Entwurf) | ja |
-| `src/kochassistent/` | Pipeline: `extraktion` → `destillation` → `training` → `evaluation` (leer) | ja |
+| `src/kochassistent/` | Pipeline: `extraktion` → `destillation` → `training` → `evaluation` | ja |
 | `konfig/` | Einstellungen je Trainingslauf; `pfade.beispiel.toml` als Vorlage für die lokalen Pfade | ja |
 | iCloud Drive | Kochbücher und Fachartikel (PDF, EPUB, Scans) — Pfad in `konfig/pfade.lokal.toml` | **nein** |
 | `daten/` | `roh/` extrahierte Abschnitte, `destilliert/` Beispiele, `splits/` Trainings-/Testteile | **nein** |
@@ -78,6 +78,22 @@ Zahlen je Prüfung und Aufgabe. Ein Cloud-Lehrer lehnt Quellen mit Rechtsstatus 
 
 Die Halteliste nennt Abschnitte und Rezepte des Pilotbuchs, die nie ins Training gehen; die Destillation überspringt
 sie. Goldset und Halteliste bleiben lokal (gitignored), das Repo ist öffentlich.
+
+## Evaluation
+
+```bash
+.venv/bin/python -m kochassistent.evaluation --modell qwen/qwen3-8b --ohne-denken                  # Basismodell
+.venv/bin/python -m kochassistent.evaluation --modell qwen/qwen3-8b --ohne-denken --nachschlagen   # plus Nachschlagen
+.venv/bin/python -m kochassistent.evaluation --modell <feinabgestimmt> --export-bewertung          # plus 40 Ausgaben zur Handbewertung
+```
+
+Ein Befehl bewertet ein Modell aus LM Studio auf dem Goldset (`eval/goldset/kern.jsonl`): Schema `$defs.bewertung`,
+Urteil je Kriterium, Fälle «ausserhalb» als `nicht-beurteilbar`, Zahlen ohne Herkunft (weder Eingabe, noch Rechnung,
+noch Richtwert der Quellen) und der Auswendig-Test (100 Anfänge aus den Quellen, Treffer ab 51 gleichen Zeichen).
+`--nachschlagen` stellt die passendsten Belege der Trainingsdaten (BM25, ohne Halteliste und deren Variantenquellen)
+vor die Frage. Werte je Bereich und gesamt. Rohausgaben nach `daten/eval/<lauf>/` (lokal), Bericht datiert in den
+Vault (`05_Tests/kochassistent-llm/<JJJJ-MM-TT>_Evaluation_<modell>.md`) mit Vergleich aller Läufe auf demselben
+Goldset; `--export-bewertung` schreibt `Ausgaben-Bewertung.md` daneben (eine vorhandene wird als `.vor-<lauf>` gesichert).
 
 ## Trainingsbeispiele prüfen
 
