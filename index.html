@@ -3066,8 +3066,12 @@ const Calc = {
     ((menu && menu.eintraege) || []).forEach(e => {
       const rz = (rezepte || []).find(r => r.id === e.rezeptId);
       if(!rz) return;
+      // LIBAR-217: Rezept ohne Portionenzahl (null/0) oder Eintrag ohne gueltige Portionen -> kein
+      // endlicher Faktor; der Eintrag wird uebersprungen, damit Infinity/NaN die Summe nicht vergiftet.
+      const faktor = Calc.faktorAusPortionen(e.portionen, rz);
+      if(!(rz.portionen > 0) || !Number.isFinite(faktor) || faktor <= 0) return;
       const kx = korrekturenAlle && korrekturenAlle[rz.id];
-      const liste = Calc.einkaufsliste(rz, Calc.faktorAusPortionen(e.portionen, rz), kx && kx.zutaten);
+      const liste = Calc.einkaufsliste(rz, faktor, kx && kx.zutaten);
       liste.forEach(p => {
         const ziel = posten.get(p.key);
         if(!ziel){ posten.set(p.key, { ...p }); return; }
@@ -8098,6 +8102,15 @@ async function selfTest(){
           Array.isArray(m3) && m3.length === 1 && nah(m3[0].g, 300 + 250) && nah(m3[0].gSoll, 500) && m3[0].korrigiert === true],
         ["LIBAR69-4 Eintrag mit unbekannter rezeptId wird uebersprungen, leeres Menue gibt []",
           Array.isArray(m4) && m4.length === 1 && nah(m4[0].g, 300) && Array.isArray(m5) && m5.length === 0],
+        ["LIBAR217-1 Rezept ohne Portionenzahl (null/0) oder Eintrag ohne Portionen wird uebersprungen: kein Infinity/NaN, Summe der uebrigen Rezepte bleibt",
+          [null, 0].every(pz => {
+            const l = Calc.menueEinkaufsliste({ id:"m", name:"M", eintraege:[{ rezeptId:"A", portionen:4 }, { rezeptId:"X", portionen:4 }] },
+              [rA, { ...rez("X", 200, pz) }], {});
+            return Array.isArray(l) && l.length === 1 && Number.isFinite(l[0].g) && nah(l[0].g, 300) && Number.isFinite(l[0].gSoll);
+          }) && (() => {
+            const l = Calc.menueEinkaufsliste({ id:"m", name:"M", eintraege:[{ rezeptId:"A", portionen:4 }, { rezeptId:"B", portionen:null }] }, rezepte, {});
+            return l.length === 1 && nah(l[0].g, 300);
+          })()],
         ["LIBAR69-5 Menues ueberstehen einen simulierten Reload: Instanz 1 schreibt, Instanz 2 liest deep-equal",
           g(r1) && JSON.stringify(r1.a) === JSON.stringify(r1.b) && r1.b.length === 1 && r1.b[0].name === "Sonntag"
             && JSON.stringify(r1.b[0].eintraege) === JSON.stringify([{ rezeptId:"A", portionen:5 }])],
