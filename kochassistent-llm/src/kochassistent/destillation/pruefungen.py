@@ -214,14 +214,23 @@ def _validator():
     return schema_check.lade_validator()
 
 
+def _sicher(name: str, fn, *args) -> list[str]:
+    """Falsch getypte Lehrer-Ausgabe (Liste statt Text usw.) verwirft das Beispiel, sie bricht den Lauf nicht ab."""
+    try:
+        return fn(*args)
+    except (TypeError, AttributeError, KeyError, ValueError) as exc:
+        return [f"{name}:Typfehler: {type(exc).__name__}: {str(exc)[:120]}"]
+
+
 def pruefe_alle(b: dict, abschnitt: dict, register: dict, abschnitte: dict[str, dict[str, dict]]) -> dict[str, list[str]]:
     """Alle vier Prüfungen; setzt `pruefung` am Beispiel und gibt die Gründe je Prüfung zurück."""
-    g = {"quellen": pruefe_quellen(b, register, abschnitte), "loesung": pruefe_loesung(b, abschnitt),
-         "denkweg": pruefe_denkweg(b)}
+    g = {"quellen": _sicher("quellen", pruefe_quellen, b, register, abschnitte),
+         "loesung": _sicher("loesung", pruefe_loesung, b, abschnitt),
+         "denkweg": _sicher("denkweg", pruefe_denkweg, b)}
     besteht = not any(g.values())
     b["pruefung"] = {"loesungAusQuelle": not g["loesung"], "rechnungenGeprueft": not g["denkweg"],
                      "status": "automatisch" if besteht else "verworfen"}
-    g["schema"] = pruefe_schema(b)
+    g["schema"] = _sicher("schema", pruefe_schema, b)
     if g["schema"]:
         b["pruefung"]["status"] = "verworfen"
     return g

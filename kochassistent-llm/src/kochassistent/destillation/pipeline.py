@@ -176,8 +176,13 @@ def verarbeite(abschnitt: dict, register: dict, abschnitte: dict, adapter, lauf:
         entwurf = roh.get(aufgabe) if isinstance(roh, dict) else None
         if not isinstance(entwurf, dict):
             continue
-        b = baue_beispiel(entwurf, aufgabe, abschnitt, eintrag, lauf)
-        gruende = pruefungen.pruefe_alle(b, abschnitt, register, abschnitte)
+        try:
+            b = baue_beispiel(entwurf, aufgabe, abschnitt, eintrag, lauf)
+            gruende = pruefungen.pruefe_alle(b, abschnitt, register, abschnitte)
+        except Exception as exc:  # falsch getypte Lehrer-Ausgabe: dieses Beispiel verwerfen, Lauf geht weiter
+            b = {"id": f"{lauf}-{abschnitt['id']}-{aufgabe}", "aufgabe": aufgabe, "entwurf": entwurf}
+            gruende = {p: [] for p in pruefungen.PRUEFUNGEN}
+            gruende["schema"] = [f"schema:Typfehler: {type(exc).__name__}: {str(exc)[:120]}"]
         ergebnisse.append({"beispiel": b, "gruende": gruende})
     return {"abschnitt": abschnitt["id"], "dauer_s": round(time.monotonic() - t0, 2),
             "tokens_ein": getattr(a, "tokens_ein", 0), "tokens_aus": getattr(a, "tokens_aus", 0), "beispiele": ergebnisse}

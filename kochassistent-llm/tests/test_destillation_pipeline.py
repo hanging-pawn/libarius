@@ -196,6 +196,21 @@ def test_lauf_schreibt_beispiele_und_protokoll(ablage):
     assert len(weg) == 3 and all(b["gruende"]["denkweg"] for b in weg)
 
 
+def test_falsch_getypte_lehrerausgabe_verwirft_beispiel_lauf_geht_weiter(ablage):
+    a = entwurf_fehlerbild()
+    a["denkweg"][0]["stuetze"]["belegId"] = ["b1", "b2"]
+    b = entwurf_fehlerbild()
+    b["ausgabe"]["vorschlaege"][0]["aenderung"] = ["mehr Wasser"]
+    for entwurf in (a, b):
+        g = pruefe(pipeline.baue_beispiel(entwurf, "fehlerbild", ABSCHNITT, REGISTER["X1"], "t"))
+        assert any(g.values())
+    lehrer = FalscherLehrer({"fehlerbild": a, "aendern": b, "bewerten": None, "wissen": None})
+    p = pipeline.lauf("X1", 20, lehrer, "falsch", "lmstudio", "t2", register_pfad=ablage / "quellen.json",
+                      roh=ablage / "roh", ziel=ablage / "destilliert")
+    assert (ablage / "destilliert" / "t2" / "protokoll.json").exists()
+    assert p["beispiele"]["erzeugt"] == 6 and p["beispiele"]["verworfen"] == 6
+
+
 def test_limit_begrenzt_abschnitte(ablage):
     lehrer = FalscherLehrer({})
     p = pipeline.lauf("X1", 2, lehrer, "m", "lmstudio", "t2", register_pfad=ablage / "quellen.json",
