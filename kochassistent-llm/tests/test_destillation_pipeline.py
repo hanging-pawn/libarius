@@ -211,6 +211,16 @@ def test_falsch_getypte_lehrerausgabe_verwirft_beispiel_lauf_geht_weiter(ablage)
     assert p["beispiele"]["erzeugt"] == 6 and p["beispiele"]["verworfen"] == 6
 
 
+def test_nicht_iterierbares_kriterienfeld_und_listen_belegid_verwerfen_statt_abbrechen():
+    for aendere in (lambda e: e["ausgabe"].update(kriterien=True),
+                    lambda e: e["belege"][0].update(id=["b1"]),
+                    lambda e: e["denkweg"][0]["stuetze"].update(belegId={"x": 1})):
+        e = entwurf_fehlerbild()
+        aendere(e)
+        g = pruefe(pipeline.baue_beispiel(e, "fehlerbild", ABSCHNITT, REGISTER["X1"], "t"))
+        assert any(g.values())
+
+
 def test_limit_begrenzt_abschnitte(ablage):
     lehrer = FalscherLehrer({})
     p = pipeline.lauf("X1", 2, lehrer, "m", "lmstudio", "t2", register_pfad=ablage / "quellen.json",
