@@ -229,15 +229,47 @@ den Data-URL direkt, `media_type`/`data` daraus abtrennen) statt reinem Text.
 `claude-api`-Skill-Dokumentation.
 
 CORS auf der Function App auf die Pages-Origin (`https://hanging-pawn.github.io`) beschränken.
-`authLevel: "anonymous"`, weil die App selbst keine Zugangsdaten mitschickt — `serviceUrl` in
-`config.json` ist die einzige Kopplung. **Das ist eine bewusste Lücke, kein Versehen:** wer die
-Funktions-URL kennt, kann sie unabhängig von CORS direkt aufrufen (Browser-Restriktionen
-schützen nur gegen Aufrufe aus fremden Webseiten, nicht gegen curl/Postman) und Kosten am
-Anthropic-Schlüssel verursachen. Für den privaten Gebrauch reicht ein hartes Zahlungslimit auf
-dem Anthropic-Konto als Auffangnetz; bei echtem Missbrauchsrisiko einen einfachen geteilten
-Schlüssel einführen (z. B. `x-service-key`-Header, den `Service._aufruf()` in `index.html`
-mitschickt und der in `config.json` **nicht** als Geheimnis, sondern nur als Referenz auf den
-Namen der Function-App-Einstellung steht — der Wert selbst bleibt serverseitig).
+
+**Schlüssel (AP-0304).** Die `serviceUrl` steht im öffentlichen `config.json`, CORS schützt nur gegen
+fremde Webseiten. Die App schickt darum bei jedem Aufruf den Header `x-service-key`. Den Wert gibt man
+beim ersten Aufruf ein, er liegt nur im `localStorage` des Geräts und nie in diesem Repo. Ohne Schlüssel
+bleibt der Dienst in der App gesperrt. Serverseitig nötig:
+
+- Function-App-Einstellung `SERVICE_KEY` anlegen und in **jeder** Route zuerst prüfen:
+  `if(request.headers.get("x-service-key") !== process.env.SERVICE_KEY) return { status: 401 };`
+- `x-service-key` und `content-type` in CORS als erlaubte Header zulassen.
+- Zahlungslimit beim Anbieter als zusätzliches Auffangnetz setzen.
+
+Die Antwort von `/rohstoff-recherche` wird streng typisiert: Zahlen nur als JSON-Zahl ≥ 0, sonst gilt
+das Feld als nicht übernommen.
+
+## Fremdquellen (AP-0304)
+
+Alle Skripte sind auf eine Version festgelegt und tragen `integrity` + `crossorigin`. Bei einem
+Versionswechsel Adresse, Hash und (bei SheetJS) den Pfad in der Richtlinie gemeinsam ändern:
+`curl -s <Adresse> | openssl dgst -sha384 -binary | base64`.
+
+| Skript | Herkunft | Version | sha384 |
+|---|---|---|---|
+| `msal-browser.min.js` | npm `@azure/msal-browser` (Microsoft) über jsDelivr | 5.20.0 | `BKJ+kjoakw9D0sBwXPGRgwzJ2kKnBmmfwmmqJzegTw5TPuxu+6VTbE/y3pf/833/` |
+| `msal-redirect-bridge.min.js` | dito | 5.20.0 | `Nf0V/8kJxJMYxiTWNEaGKk/HSrl+HY+4I3Z7MBd7Kw/F+wo1n9rH9s//FjfmYnIj` |
+| `xlsx.full.min.js` | `cdn.sheetjs.com` (SheetJS, offizielle Quelle; npm steht auf 0.18.5) | 0.20.3 | `EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT` |
+
+Hashes vom 26.12.2026: MSAL aus dem npm-Paket, SheetJS von der CDN-Adresse (identisch mit der Datei
+im dortigen Paket `xlsx-0.20.3.tgz`).
+
+**Content-Security-Policy** als Meta-Tag (GitHub Pages erlaubt keine eigenen Header):
+
+| Eintrag | Grund |
+|---|---|
+| `script-src … 'unsafe-inline'` | die App ist eine einzelne Datei; die Richtlinie begrenzt Fremdskripte und Datenabfluss, nicht Inline-Code |
+| `connect-src graph.microsoft.com`, `login.microsoftonline.com` | OneDrive und Anmeldung |
+| `connect-src *.1drv.com`, `*.sharepoint.com`, `*.microsoftpersonalcontent.com` | Graph leitet das Laden einer Datei (`/content`) auf diese Speicherhosts um; ohne sie lädt kein Bestand |
+| `connect-src *.azurewebsites.net` | der optionale Dienst (`serviceUrl`); bei einem anderen Host hier ergänzen |
+| `frame-src` | stille Erneuerung der Anmeldung |
+
+`Report-Only` wirkt in einem Meta-Tag nicht, darum ist die Richtlinie sofort scharf. Nach einer Änderung
+am Gerät prüfen: Anmelden, Bestand laden, ein Protokolleintrag speichern.
 
 ## Deployment
 

@@ -2,6 +2,9 @@
 <html lang="de">
 <head>
 <meta charset="utf-8">
+<!-- AP-0304 (libarius-codefix)/H15: nur diese Hosts. Begruendung je Eintrag im README («Fremdquellen»).
+     Als Meta-Tag gibt es kein Report-Only (Browser ignorieren es dort), darum gleich scharf. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net/npm/@azure/ https://cdn.sheetjs.com/xlsx-0.20.3/; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://login.microsoftonline.com https://graph.microsoft.com https://*.1drv.com https://*.sharepoint.com https://*.microsoftpersonalcontent.com https://*.azurewebsites.net; frame-src https://login.microsoftonline.com https://login.live.com; object-src 'none'; base-uri 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -1959,9 +1962,9 @@ td.menge[data-menge]{cursor:pointer}
   <span id="selftest"></span>
 </footer>
 
-<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@5.20.0/lib/msal-browser.min.js" crossorigin="anonymous"></script>
-<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@5.20.0/lib/redirect-bridge/msal-redirect-bridge.min.js" crossorigin="anonymous"></script>
-<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@5.20.0/lib/msal-browser.min.js" integrity="sha384-BKJ+kjoakw9D0sBwXPGRgwzJ2kKnBmmfwmmqJzegTw5TPuxu+6VTbE/y3pf/833/" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@5.20.0/lib/redirect-bridge/msal-redirect-bridge.min.js" integrity="sha384-Nf0V/8kJxJMYxiTWNEaGKk/HSrl+HY+4I3Z7MBd7Kw/F+wo1n9rH9s//FjfmYnIj" crossorigin="anonymous"></script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" integrity="sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT" crossorigin="anonymous"></script>
 <script>
 /* ============================================================================
    libarius — Modulschnitt gemäss Feinkonzept AP-0206 §2
@@ -2740,6 +2743,23 @@ const Model = {
   // Zellen, die "Recherche uebernehmen" je Rohstoff schreibt (zellweise, App.rechercheUebernehmen):
   // nur Preis- und Naehrwertspalten samt Quelle/Stand. LIBAR-47: «Mehltyp» und «Kakaoanteil (%)»
   // sind handgepflegt und stehen bewusst nie in dieser Liste (selfTest LIBAR47-12).
+  // AP-0304 (libarius-codefix)/H7: Antwort des Recherche-Dienstes auf die bekannten Felder und Typen
+  // eingrenzen. Zahlen nur als endliche Zahl >= 0 ("12,50" als Text wird verworfen, nicht geraten),
+  // Quelle/Stand nur als kurzer Text. verworfen: Feldnamen fuer die Anzeige «nicht übernommen».
+  rechercheTypisieren(v){
+    if(v == null || typeof v !== "object" || typeof v.name !== "string" || !v.name.trim()) return null;
+    const verworfen = [];
+    const zahl = (w, feld) => { if(w == null) return null; if(typeof w === "number" && Number.isFinite(w) && w >= 0) return w; verworfen.push(feld); return null; };
+    const text = (w, feld) => { if(w == null || w === "") return null; if(typeof w === "string" && w.length <= 500) return w.trim(); verworfen.push(feld); return null; };
+    const n = v.naehrwerte;
+    const nOk = n != null && typeof n === "object" && !Array.isArray(n);
+    if(n != null && !nOk) verworfen.push("Nährwerte");
+    return { name: v.name.trim(), gefunden: v.gefunden !== false, kostenProKg: zahl(v.kostenProKg, "Preis"),
+      quelle: text(v.quelle, "Quelle"), stand: text(v.stand, "Stand"),
+      naehrwerte: nOk ? { kcal: zahl(n.kcal, "kcal"), eiweiss: zahl(n.eiweiss, "Eiweiss"), fett: zahl(n.fett, "Fett"), kh: zahl(n.kh, "KH") } : null,
+      verworfen };
+  },
+
   rechercheFelder(v, heute){
     const felder = [];
     if(v.kostenProKg != null)
@@ -3524,13 +3544,18 @@ const Data = {
   // Zweig aus dem AP-0302-Pilotbefund): schreibt eine einzelne Zelle im Blatt, ohne die Datei
   // neu zu serialisieren — Dropdowns, fixierte Kopfzeile und alle anderen Spalten bleiben
   // unangetastet, anders als beim SheetJS-Ganzdatei-PUT.
+  // AP-0304 (libarius-codefix)/H7: Text, den Excel als Formel lesen wuerde, bekommt ein Apostroph —
+  // Excel zeigt und liefert ihn ohne dieses Zeichen als Text. Gilt hier fuer alle Aufrufer; die App
+  // schreibt selbst nie Formeln.
+  alsZellwert(wert){ return typeof wert === "string" && /^[=+\-@]/.test(wert) ? "'" + wert : wert; },
+
   async updateCell(pfad, sheetName, addr, wert){
     const token = await Data.token();
     const url = "https://graph.microsoft.com/v1.0/me/drive/root:" + encodeURI(pfad)
       + ":/workbook/worksheets('" + encodeURIComponent(sheetName) + "')/range(address='" + addr + "')";
     const res = await fetch(url, { method: "PATCH",
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-      body: JSON.stringify({ values: [[wert]] }) });
+      body: JSON.stringify({ values: [[Data.alsZellwert(wert)]] }) });
     if(!res.ok) throw new Error("Zelle " + addr + " schreiben fehlgeschlagen (" + res.status + ")");
     return true;
   },
@@ -3569,11 +3594,16 @@ const Data = {
 const Service = {
   verfuegbar(){ return !!(CONFIG.serviceUrl && String(CONFIG.serviceUrl).trim()); },
 
+  // AP-0304 (libarius-codefix)/H7: die serviceUrl steht im oeffentlichen config.json. Der Schluessel
+  // liegt nur im localStorage dieses Geraets und geht nur als Header an den Dienst.
+  schluessel(){ return String(Settings.get("serviceKey", "") || "").trim(); },
+
   async _aufruf(pfad, body){
     if(!Service.verfuegbar()) throw new Error("Kein Dienst konfiguriert (CONFIG.serviceUrl fehlt)");
+    if(!Service.schluessel()) throw new Error("Schlüssel für den Dienst fehlt");
     const url = String(CONFIG.serviceUrl).replace(/\/$/, "") + pfad;
     const res = await fetch(url, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+      method: "POST", headers: { "Content-Type": "application/json", "x-service-key": Service.schluessel() }, body: JSON.stringify(body)
     });
     if(!res.ok) throw new Error("Dienst antwortete mit " + res.status + " auf " + pfad);
     return res.json();
@@ -7231,7 +7261,8 @@ const View = {
             <button id="importPruefen">Prüfen</button>
             <button id="importAbbrechen" class="ghost">Abbrechen</button>
           </div>
-          ${Service.verfuegbar() ? `
+          ${Service.verfuegbar() && !Service.schluessel() ? `<div style="margin-top:.8rem">${View.serviceSchluesselHtml()}</div>` : ""}
+          ${Service.verfuegbar() && Service.schluessel() ? `
           <div class="hint" style="margin-top:.8rem">KI-Import (AP-0318): erzeugt einen Vorschlag im selben
             Textfeld — läuft danach durch dieselbe Prüfung/Vorschau wie jeder andere Import, wird nie
             ungeprüft übernommen.</div>
@@ -7332,6 +7363,7 @@ const View = {
 
   importEreignisse(){
     const st = Store.import;
+    View.serviceSchluesselEreignisse(() => View.import());
     el("#importText") && el("#importText").addEventListener("input", e => { st.text = e.target.value; });
     el("#importDatei") && el("#importDatei").addEventListener("change", e => {
       const datei = e.target.files[0]; if(!datei) return;
@@ -7374,6 +7406,24 @@ const View = {
      Import-Dialog: nichts wird ungefragt geschrieben, jede Zeile braucht ein Häkchen.
      AP-0313, B-2: derselbe Blendover wie #importbereich (Schritt 7 — mitgezogen, keine
      dritte Variante). */
+  // AP-0304 (libarius-codefix)/H7: ohne Schluessel bleibt der Dienst gesperrt.
+  serviceSchluesselHtml(){
+    return `<div class="msg warn"><b>Dienst gesperrt</b> Der Dienst für Recherche und KI-Import verlangt einen Schlüssel.
+        Er wird nur auf diesem Gerät gespeichert.</div>
+      <div class="actions" style="margin-top:.6rem">
+        <input type="password" id="serviceSchluessel" aria-label="Schlüssel für den Dienst" autocomplete="off">
+        <button type="button" id="serviceSchluesselSpeichern">Speichern</button>
+      </div>`;
+  },
+  serviceSchluesselEreignisse(danach){
+    el("#serviceSchluesselSpeichern") && el("#serviceSchluesselSpeichern").addEventListener("click", () => {
+      const wert = el("#serviceSchluessel").value.trim();
+      if(!wert) return;
+      Settings.set("serviceKey", wert);
+      danach();
+    });
+  },
+
   recherche(){
     const box = el("#rechercheBereich"), schleier = el("#rechercheSchleier");
     const st = Store.recherche;
@@ -7388,6 +7438,12 @@ const View = {
         </div>
       </div>`;
 
+    if(!Service.schluessel()){
+      box.innerHTML = kopf + `<section class="card" id="rechercheKarte"><div class="body">${View.serviceSchluesselHtml()}</div></section>`;
+      View.rechercheEreignisse();
+      View.serviceSchluesselEreignisse(() => App.rechercheOeffnen());
+      return;
+    }
     if(st.laedt){
       box.innerHTML = kopf + `<section class="card" id="rechercheKarte">
         <div class="body"><div class="hint">Anfrage läuft für ${st.namen.length} Rohstoff(e) …</div></div></section>`;
@@ -7412,10 +7468,11 @@ const View = {
       const neuPreis = v.kostenProKg != null ? chf(v.kostenProKg) + "/kg" : "—";
       return `<div class="zuordnungzeile">
         <label style="display:flex;gap:.5rem;align-items:flex-start;cursor:pointer">
-          <input type="checkbox" data-recherche="${esc(v.name)}"${st.entscheidung[v.name] ? " checked" : ""}>
+          <input type="checkbox" data-recherche="${esc(v.name)}"${Model.rechercheFelder(v, "").length ? "" : " disabled"}${st.entscheidung[v.name] ? " checked" : ""}>
           <span><b>${esc(v.name)}</b><br>
             ${esc(altPreis)} → ${esc(neuPreis)}<br>
             <span class="hint" style="display:inline">Quelle: ${esc(v.quelle||"—")} · Stand: ${esc(v.stand||"—")}</span>
+            ${v.verworfen.length ? `<br><span class="hint" style="display:inline">Nicht übernommen (ungültiger Wert): ${esc(v.verworfen.join(", "))}</span>` : ""}
           </span>
         </label>
       </div>`;
@@ -9168,6 +9225,38 @@ async function selfTest(){
         ["AP0302-11 nächste freie Zeile übergeht leere Zeilen am Ende (zurückgesetzter Import lässt keine Lücke)",
           naechsteFreieZeile(XLSX.utils.aoa_to_sheet([["K"],["a"],[null],["b"],[""],[null]])) === 5
             && naechsteFreieZeile(XLSX.utils.aoa_to_sheet([["K"]])) === 2 && naechsteFreieZeile(undefined) === 2]
+      ];
+    })()),
+    // ---- AP-0304 (libarius-codefix): Fremddaten und Transport ----
+    ...(await (async () => {
+      const t = Model.rechercheTypisieren;
+      const schlecht = t({ name:"Mehl", kostenProKg:"12,50", quelle:{ a:1 }, stand:"26.12.2026", naehrwerte:{ kcal:NaN, eiweiss:-1, fett:1, kh:"7" }, gefunden:true, id:"R1" });
+      const gut = t({ name:"Mehl", kostenProKg:2.5, quelle:"Shop", stand:"26.12.2026", naehrwerte:null });
+      const sicher = { fetch: window.fetch, ms: msalApp, url: CONFIG.serviceUrl, key: Settings.get("serviceKey", null) };
+      const gesendet = []; let ohne = null;
+      try{
+        msalApp = { getActiveAccount: () => ({}), acquireTokenSilent: async () => ({ accessToken:"x" }) };
+        window.fetch = async (url, o) => { gesendet.push({ url:String(url), o }); return { ok:true, json: async () => [] }; };
+        for(const w of ['=HYPERLINK("x")', "+1", "-1", "@SUM(A1)", "Mehl = gut", -5, '[{"a":1}]']) await Data.updateCell("/T/R.xlsx", "R", "A1", w);
+        CONFIG.serviceUrl = "https://beispiel.invalid/api";
+        Settings.set("serviceKey", "");
+        try{ await Service.rohstoffRecherche(["Mehl"]); }catch(e){ ohne = e.message; }
+        Settings.set("serviceKey", "probe"); await Service.rohstoffRecherche(["Mehl"]);
+      }finally{ window.fetch = sicher.fetch; msalApp = sicher.ms; CONFIG.serviceUrl = sicher.url; Settings.set("serviceKey", sicher.key); }
+      const werte = gesendet.slice(0, 7).map(x => JSON.parse(x.o.body).values[0][0]);
+      const csp = (document.querySelector('meta[http-equiv="Content-Security-Policy"]') || {}).content || "";
+      const fremd = [...document.querySelectorAll("script[src]")].filter(x => /^https:/.test(x.src));
+      return [
+        ["AP0304-1 H7 Recherche: Text in Zahlfeld, NaN und negative Werte verworfen und benannt, Unbekanntes fällt weg",
+          schlecht.kostenProKg === null && !("id" in schlecht) && schlecht.verworfen.join() === "Preis,Quelle,kcal,Eiweiss,KH"
+            && Model.rechercheFelder(schlecht, "h").map(f => f[0]).join() === "Fett g/100g,Nährwert Quelle,Nährwert Stand"
+            && gut.verworfen.length === 0 && gut.kostenProKg === 2.5 && t(null) === null && t({ name:5 }) === null],
+        ["AP0304-2 H7 updateCell(): führendes = + - @ geht als Text hinaus, Zahlen und JSON bleiben",
+          werte.slice(0, 4).every(w => w[0] === "'") && werte[4] === "Mehl = gut" && werte[5] === -5 && werte[6] === '[{"a":1}]'],
+        ["AP0304-3 H7 ohne Schlüssel kein Aufruf des Dienstes, mit Schlüssel als x-service-key",
+          /Schlüssel/.test(ohne || "") && gesendet.length === 8 && gesendet[7].o.headers["x-service-key"] === "probe" && !gesendet[7].url.includes("probe")],
+        ["AP0304-4 H15 jedes Fremdskript trägt integrity und crossorigin, Richtlinie ist gesetzt",
+          fremd.length === 3 && fremd.every(x => /^sha384-/.test(x.integrity) && x.crossOrigin === "anonymous") && /connect-src/.test(csp) && /object-src 'none'/.test(csp)]
       ];
     })()),
     // ---- AP-0306 (libarius-codefix): Tab-Zustand und Doppelklick ----
@@ -12992,11 +13081,12 @@ const App = {
     const namen = [...new Map(Calc.zutatenFlach(Store.aktuellesRezept)
       .filter(z => z.rohstoff).map(z => [z.rohstoff.id, z.rohstoff])).values()].map(r => r.name);
     if(!namen.length) return;
-    Store.recherche = { namen, laedt: true, vorschlaege: [], entscheidung: {}, fehler: null };
+    Store.recherche = { namen, laedt: !!Service.schluessel(), vorschlaege: [], entscheidung: {}, fehler: null };
     View.recherche();
+    if(!Service.schluessel()) return;   // gesperrt, der Dialog zeigt Hinweis und Eingabe
     try{
       const vorschlaege = await Service.rohstoffRecherche(namen);
-      Store.recherche.vorschlaege = Array.isArray(vorschlaege) ? vorschlaege : [];
+      Store.recherche.vorschlaege = (Array.isArray(vorschlaege) ? vorschlaege : []).map(Model.rechercheTypisieren).filter(Boolean);
       Store.recherche.entscheidung = Object.fromEntries(Store.recherche.vorschlaege.map(v => [v.name, false]));
     }catch(e){
       Store.recherche.fehler = e.message;
@@ -13021,7 +13111,7 @@ const App = {
   },
 
   async rechercheUebernehmenLauf(st){
-    const akzeptiert = st.vorschlaege.filter(v => st.entscheidung[v.name] && v.gefunden !== false);
+    const akzeptiert = st.vorschlaege.filter(v => st.entscheidung[v.name] && v.gefunden !== false && Model.rechercheFelder(v, "").length);
     if(!akzeptiert.length){ App.rechercheSchliessen(); return; }
     if(!Store.rohstoffeWorkbook){
       View.meldung("Keine OneDrive-Verbindung — Vorschläge nicht geschrieben.", "warn", "Recherche nicht übernommen");
@@ -13038,7 +13128,7 @@ const App = {
         }
       }
       await Data.backup(CONFIG.rohstoffePfad);
-      const heute = new Date().toISOString().slice(0, 10).split("-").reverse().join(".");
+      const heute = heutigesDatumLokal().split("-").reverse().join(".");   // Ortszeit, nicht UTC
       let geschrieben = 0; const fehlerListe = [];
       for(const v of akzeptiert){
         const rohstoff = Store.rohstoffe.find(r => Model.normKey(r.name) === Model.normKey(v.name));
