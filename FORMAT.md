@@ -64,7 +64,7 @@ AP-0315. Format für Import und Export von Rezepten — identisch mit dem intern
 | `einheit` | string | ja | z. B. `"Stk"` |
 | `phasen` | Array\<Phase\> | ja | mindestens 1 Eintrag |
 | `backprotokoll` | Array\<Backeintrag\> | nein | Default `[]` |
-| `entwicklung` | Entwicklung \| null | nein | Default `null` — Struktur siehe unten. Wird in v1 **nicht** geprüft, aber unverändert durchgereicht (Export → Import ist verlustfrei) |
+| `entwicklung` | Entwicklung \| null | nein | Default `null` — Struktur siehe unten. Beim Import wird die Grundform geprüft (Objekt, `versionen` als Array, je Version ein eindeutiges `v` und `phasen` als Array); sonst unverändert durchgereicht (Export → Import ist verlustfrei) |
 
 ### Phase
 
@@ -120,6 +120,8 @@ Rezept verhält sich wie ohne Entwicklungsmodus.
 | `datum` | string | ja | Format `JJJJ-MM-TT` |
 | `notiz` | string | ja | Kurznotiz, was gegenüber der Vorversion geändert wurde |
 | `phasen` | Array\<Phase\> | ja | identisches Format wie `phasen` oben |
+| `basisMengeG` | number \| null | nein | Basismenge der Version; fehlt sie, gilt die des Rezepts |
+| `herkunft` | string \| object | nein | `"produktiv"` (Default), `"import"` oder `{ "ausV": <v> }` |
 
 #### Versuch
 

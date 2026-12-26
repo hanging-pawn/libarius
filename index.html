@@ -3594,6 +3594,20 @@ const Service = {
 // Haelt die Workbook-Objekte selbst im Rueckgabewert (Store.*Workbook, AP-0315): Import.anhaengen()
 // und Import.aliasAnhaengen() mutieren gezielt Zellen/Zeilen desselben Objekts weiter, statt es aus
 // den geparsten Daten neu zusammenzubauen — damit bleiben unbekannte Spalten/Blätter erhalten (§3.2).
+// AP-0302 (libarius-codefix)/M11: Blatt nach Namen statt blind das erste. Rueckfall auf das erste
+// Blatt mit den Pflichtspalten (mit Hinweis); traegt keines sie, ist es die falsche Datei -> Fehler,
+// bevor irgendetwas geladen oder spaeter hineingeschrieben wird.
+function blattWaehlen(workbook, blattname, pflichtspalten, datei){
+  const kopf = n => (XLSX.utils.sheet_to_json(workbook.Sheets[n], { header:1, raw:true, defval:null })[0]) || [];
+  const passt = n => { const k = kopf(n); return pflichtspalten.every(p => k.includes(p)); };
+  const gleich = workbook.SheetNames.find(n => Model.normKey(n) === Model.normKey(blattname));
+  if(gleich && passt(gleich)) return { name: gleich, hinweis: null };
+  const ersatz = workbook.SheetNames.find(passt);
+  if(!ersatz) throw new Error(datei + " enthält kein Blatt mit den Spalten " + pflichtspalten.map(p => "«" + p + "»").join(", ")
+    + " — falsche Datei?");
+  return { name: ersatz, hinweis: `Blatt «${blattname}» fehlt in ${datei} — verwendet wird «${ersatz}».` };
+}
+
 async function loadWorkbooks(){
   const [rezBuf, rohBuf] = await Promise.all([
     Data.readWorkbook(CONFIG.rezeptePfad),
@@ -3601,8 +3615,10 @@ async function loadWorkbooks(){
   ]);
   const rezWb = XLSX.read(rezBuf, { type: "array", cellDates: true });
   const rohWb = XLSX.read(rohBuf, { type: "array", cellDates: true });
-  const rezSheetName = rezWb.SheetNames[0];
-  const rohSheetName = rohWb.SheetNames[0];
+  const rezBlatt = blattWaehlen(rezWb, "Rezepte", ["Rezept-ID", "Name", "Phasen (JSON)"], "Rezepte.xlsx");
+  const rohBlatt = blattWaehlen(rohWb, "Rohstoffe", ["Name"], "Rohstoffe.xlsx");
+  const rezSheetName = rezBlatt.name, rohSheetName = rohBlatt.name;
+  const blattHinweise = [rezBlatt.hinweis, rohBlatt.hinweis].filter(Boolean);
   const rezAoa = XLSX.utils.sheet_to_json(rezWb.Sheets[rezSheetName], { header: 1, raw: true, defval: null });
   const rohAoa = XLSX.utils.sheet_to_json(rohWb.Sheets[rohSheetName], { header: 1, raw: true, defval: null });
   const rohstoffe = Model.parseRohstoffe(rohAoa);
@@ -3611,7 +3627,7 @@ async function loadWorkbooks(){
   const geladeneAliase = aliasBlatt
     ? Model.parseAliase(XLSX.utils.sheet_to_json(aliasBlatt, { header: 1, raw: true, defval: null }))
     : {};
-  return { rohstoffe, rezepte, fehlerhaft, geladeneAliase, rezWb, rezSheetName, rohWb, rohSheetName };
+  return { rohstoffe, rezepte, fehlerhaft, geladeneAliase, rezWb, rezSheetName, rohWb, rohSheetName, blattHinweise };
 }
 
 /* ---------- Bring: Einkaufsliste als Bring!-Importseite (LIBAR-58, M9) -----------------
@@ -3709,6 +3725,40 @@ const Import = {
     return fehler;
   },
 
+  // AP-0302 (libarius-codefix)/H8: Struktur von "entwicklung" vor dem Schreiben pruefen — ein
+  // Text statt eines Objekts oder eine Version ohne "phasen" machte das Rezept nach dem naechsten
+  // Laden unbrauchbar. Beim LESEN aus Excel bleibt EntwModell.hydrieren bewusst tolerant (M5): ein
+  // Bestandsrezept darf wegen einer unvollstaendigen Version nicht aus der Liste fallen.
+  entwicklungFehler(entw, praefix){
+    const istObj = o => o != null && typeof o === "object" && !Array.isArray(o);
+    if(entw == null) return [];
+    if(!istObj(entw)) return [{ pfad: praefix, meldung: "kein Objekt" }];
+    const fehler = [];
+    const err = (pfad, meldung) => fehler.push({ pfad: praefix + pfad, meldung });
+    if(entw.zielwerte != null && !istObj(entw.zielwerte)) err(".zielwerte", "kein Objekt");
+    if(entw.versuche != null && !(Array.isArray(entw.versuche) && entw.versuche.every(istObj))) err(".versuche", "kein Array von Objekten");
+    if(!Array.isArray(entw.versionen)){ err(".versionen", "fehlt oder kein Array"); return fehler; }
+    const gesehen = new Set();
+    entw.versionen.forEach((v, i) => {
+      const p = `.versionen[${i}]`;
+      if(!istObj(v)){ err(p, "kein Objekt"); return; }
+      const vOk = (typeof v.v === "number" && Number.isFinite(v.v)) || (typeof v.v === "string" && v.v.trim() !== "");
+      if(!vOk) err(p + ".v", "fehlt oder weder Zahl noch Text");
+      else if(gesehen.has(String(v.v))) err(p + ".v", `Version ${v.v} kommt mehrfach vor`);
+      else gesehen.add(String(v.v));
+      if(!Array.isArray(v.phasen)) err(p + ".phasen", "fehlt oder kein Array");
+      // Nur die Grundform: angefangene Versionen (z. B. Zutat noch ohne Menge) sind im
+      // Entwicklungsmodus erlaubt und muessen den Weg Export -> Import ueberstehen.
+      else v.phasen.forEach((ph, k) => {
+        if(!istObj(ph)) err(`${p}.phasen[${k}]`, "kein Objekt");
+        else ["zutaten", "schritte"].forEach(f => {
+          if(!(Array.isArray(ph[f]) && ph[f].every(istObj))) err(`${p}.phasen[${k}].${f}`, "fehlt oder kein Array von Objekten");
+        });
+      });
+    });
+    return fehler;
+  },
+
   // Schema-Pruefung gegen rezept/1 (FORMAT.md). Sammelt ALLE Fehler in einem Durchgang statt
   // beim ersten abzubrechen, damit eine fehlerhafte Datei auf einmal korrigierbar ist. Jeder
   // Fehler nennt Feld UND Position (Array-Index im pfad, z.B. rezepte[0].phasen[1].zutaten[2]).
@@ -3724,7 +3774,7 @@ const Import = {
     if(daten.format !== "rezept/1") err("format", `erwartet "rezept/1", gefunden ${JSON.stringify(daten.format)}`);
     if(!Array.isArray(daten.rezepte) || !daten.rezepte.length) err("rezepte", "fehlt, leer oder kein Array — mindestens 1 Rezept nötig");
 
-    (daten.rezepte || []).forEach((rz, ri) => {
+    (Array.isArray(daten.rezepte) ? daten.rezepte : []).forEach((rz, ri) => {
       const p = `rezepte[${ri}]`;
       if(rz == null || typeof rz !== "object"){ err(p, "kein Objekt"); return; }
       text(`${p}.name`, rz.name);
@@ -3747,6 +3797,7 @@ const Import = {
           zahlPos(`${ep}.istG`, e.istG);
         });
       }
+      fehler.push(...Import.entwicklungFehler(rz.entwicklung, `${p}.entwicklung`));
     });
 
     return { ok: fehler.length === 0, fehler };
@@ -3802,6 +3853,22 @@ const Import = {
     });
     return treffer;
   },
+
+  // AP-0302 (libarius-codefix)/M13: Namen, die INNERHALB der Importdatei mehrfach vorkommen
+  // (FR-1205, gleiche Normalisierung wie konflikte()). Rueckgabe: [{ name, indizes:[…] }].
+  doppelteInDatei(rezepteIntern){
+    const nachName = new Map();
+    rezepteIntern.forEach((rz, i) => {
+      const k = Model.normKey(rz.name);
+      if(!nachName.has(k)) nachName.set(k, { name: rz.name, indizes: [] });
+      nachName.get(k).indizes.push(i);
+    });
+    return [...nachName.values()].filter(d => d.indizes.length > 1);
+  },
+
+  // AP-0302 (libarius-codefix)/H10: "bestehende" muss auch die fehlerhaften Zeilen enthalten
+  // (Import.alleIds), sonst wird die ID einer nicht lesbaren Bestandszeile ein zweites Mal vergeben.
+  alleIds(){ return [...Store.rezepte, ...Store.rezepteFehlerhaft]; },
 
   naechsteId(bestehende, praefix){
     praefix = praefix || "RZP-";
@@ -3917,13 +3984,17 @@ const Import = {
   // Namenskonflikt, Weg B: als Version an ein bestehendes Rezept anhaengen statt ein neues
   // anzulegen (FR-1205). Rueckgabe ist die aktualisierte `entwicklung`-Struktur des bestehenden
   // Rezepts. Hinweis auf den offenen Punkt (kein Excel-Feld dafuer) steht in der Dokumentation.
+  // AP-0302 (libarius-codefix)/H6, M14: veraendert das bestehende Rezept nicht mehr (erst nach
+  // erfolgreichem Schreiben uebernehmen), schreibt nur die Rezeptur (phasenExport) und fuehrt
+  // basisMengeG, herkunft und aktivV mit.
   alsVersionAnhaengen(bestehendesRezept, neueVersion, datum){
-    const entwicklung = bestehendesRezept.entwicklung || { status:"entwicklung", zielwerte:{}, versionen:[], versuche:[] };
-    const naechsteV = (entwicklung.versionen || []).reduce((m,v) => Math.max(m, v.v || 0), 0) + 1;
-    entwicklung.versionen = [...(entwicklung.versionen || []), {
-      v: naechsteV, datum, notiz: "Import: " + (neueVersion.quelle || "ohne Quelle"), phasen: neueVersion.phasen
-    }];
-    return entwicklung;
+    const alt = bestehendesRezept.entwicklung || { status:"entwicklung", zielwerte:{}, versionen:[], versuche:[] };
+    const versionen = Array.isArray(alt.versionen) ? alt.versionen : [];
+    const naechsteV = versionen.reduce((m,v) => Math.max(m, Number(v && v.v) || 0), 0) + 1;
+    return { ...alt, aktivV: naechsteV, versionen: [...versionen, {
+      v: naechsteV, datum, notiz: "Import: " + (neueVersion.quelle || "ohne Quelle"), herkunft: "import",
+      basisMengeG: neueVersion.basisMengeG, phasen: Import.phasenExport(neueVersion.phasen)
+    }] };
   },
 
   alsArrayBuffer(workbook){
@@ -7217,6 +7288,17 @@ const View = {
         </div>
       </section>` : "";
 
+    // AP-0302 (libarius-codefix)/M13
+    const doppelt = st.doppelt || [];
+    const doppeltHtml = doppelt.length ? `
+      <section class="card">
+        <h2>Mehrfach in dieser Datei (${doppelt.length})</h2>
+        <div class="body">
+          ${doppelt.map(d => `<div class="msg warn"><b>${esc(d.name)}</b> steht ${d.indizes.length}-mal in der Importdatei.
+            «Übernehmen» legt jeden Eintrag einzeln an. Ist das nicht gewollt, zuerst die Datei bereinigen.</div>`).join("")}
+        </div>
+      </section>` : "";
+
     const vorschauHtml = `
       <section class="card">
         <h2>Vorschau (${st.rezepte.length} Rezept${st.rezepte.length===1?"":"e"})</h2>
@@ -7239,7 +7321,7 @@ const View = {
         </div>
       </section>`;
 
-    box.innerHTML = kopf + unbekanntHtml + konfliktHtml + vorschauHtml;
+    box.innerHTML = kopf + unbekanntHtml + konfliktHtml + doppeltHtml + vorschauHtml;
     View.importEreignisse();
   },
 
@@ -9004,6 +9086,76 @@ async function selfTest(){
                               && gwImportAlias.log.includes("ensureSheet:Aliase")
                               && gwImportAlias.log.includes("updateCell:A2") && gwImportAlias.log.includes("updateCell:C2")
                               && ergImportAlias.neuerRohstoffeETag === "R1"],
+    // ---- AP-0302 (libarius-codefix): Import prueft Identitaet und Eingaben ----
+    ...(await (async () => {
+      const basis = { name:"Test", kategorie:"K", basisName:"Mehl", basisMengeG:1000, sollgewichtG:1000, portionen:1, einheit:"Stk",
+        phasen:[{ name:"P", zutaten:[{ name:"Mehl", prozent:1, einheit:"g" }], schritte:[{ nr:1, text:"Mischen" }] }] };
+      const pruefe = (entwicklung) => Import.pruefen({ format:"rezept/1", rezepte:[{ ...basis, entwicklung }] });
+      const nennt = (erg, pfad) => !erg.ok && erg.fehler.some(f => f.pfad === "rezepte[0].entwicklung" + pfad);
+      const kopf = importHeader, wbMit = (zeilen) => ({ SheetNames:["Rezepte"], Sheets:{ Rezepte: XLSX.utils.aoa_to_sheet([kopf, ...zeilen]) } });
+      const wbRoh = () => ({ SheetNames:["Rohstoffe","Aliase"], Sheets:{ Rohstoffe: XLSX.utils.aoa_to_sheet([["Name"],["Mehl"]]),
+        Aliase: XLSX.utils.aoa_to_sheet([["Variante","Zielname","Gelernt am"]]) } });
+      // Mock mit Gedaechtnis: haelt den Zellinhalt, scheitert einmalig an "wirft" ("Blatt!Adresse").
+      const speicher = (start, wirft) => { const zellen = { ...start }, log = []; let offen = true;
+        return { zellen, log, async getItemMeta(){ return { eTag:"E1" }; }, async backup(pf){ log.push("backup:" + pf); }, async ensureSheet(){ return true; },
+          async updateCell(pf, sh, addr, wert){ const k = sh + "!" + addr; log.push(k);
+            if(offen && k === wirft){ offen = false; throw new Error("mock"); } zellen[k] = wert; } }; };
+      const bestand = { id:"RZP-001", name:"Bestehend", entwicklung:null, basisMengeG:1000, _raw:{ zeile:1, spalten:kopf } };
+      const alteZeile = ["RZP-001","Bestehend","Kategorie",null,"Mehl",1000,1000,1,"Stk",null,"[]","[]",'{"alt":1}'];
+      const lauf = async (gw, extra) => { const wb = wbMit([alteZeile]), roh = wbRoh(), vorher = JSON.stringify([wb, roh]);
+        const erg = await importSchreiben(gw, { rezeptePfad:"/R", rezWorkbook:wb, rezSheetName:"Rezepte", neueRezepte:[importNeuesRezept],
+          versionRezepte:[{ rz:bestand, entwicklung:{ versionen:[] } }], aktuellerRezepteETag:"E1", rohstoffePfad:"/S", rohWorkbook:roh,
+          neueAliase:[{ variante:"Weizenmehl", ziel:"Mehl", datum:"2026-12-26" }], aktuellerRohstoffeETag:"E1", ...(extra || {}) });
+        return { erg, unveraendert: JSON.stringify([wb, roh]) === vorher }; };
+      const leerOderAlt = gw => Object.entries(gw.zellen).every(([k, w]) => k === "Rezepte!M2" ? w === '{"alt":1}' : w === "");
+      const gwA = speicher({ "Rezepte!M2":'{"alt":1}' }, "Aliase!B2"), a = await lauf(gwA);
+      const gwOk = speicher({ "Rezepte!M2":'{"alt":1}' }), ok = await lauf(gwOk);
+      const gwK = speicher({}), k = await lauf(gwK, { aktuellerRohstoffeETag:"ANDERS" });
+      const gwLang = speicher({}), lang = await lauf(gwLang, { versionRezepte:[{ rz:bestand, entwicklung:{ x:"a".repeat(33000) } }] });
+      const gwBlatt = speicher({}), falsch = await lauf(gwBlatt, { rezWorkbook:{ SheetNames:["Rezepte"], Sheets:{ Rezepte: XLSX.utils.aoa_to_sheet([["Notiz"],["x"]]) } } });
+      // H6: 30 aufgeloeste Zutaten
+      const gross = Model.aufloesen([{ ...JSON.parse(JSON.stringify(basis)), phasen:[{ name:"P", schritte:[],
+        zutaten: Array.from({ length:30 }, () => ({ name:BEISPIEL_ROHSTOFFE[0].name, prozent:0.1, einheit:"g" })) }] }], BEISPIEL_ROHSTOFFE).rezepte[0];
+      const version = Import.alsVersionAnhaengen(bestand, { ...gross, basisMengeG:750, quelle:"Buch" }, "2026-12-26");
+      const versionText = JSON.stringify(version);
+      const notizWb = { SheetNames:["Notizen","Rezepte"], Sheets:{ Notizen: XLSX.utils.aoa_to_sheet([["frei"]]), Rezepte: XLSX.utils.aoa_to_sheet([kopf, alteZeile]) } };
+      const umbenannt = { SheetNames:["Notizen","Tabelle1"], Sheets:{ Notizen: notizWb.Sheets.Notizen, Tabelle1: notizWb.Sheets.Rezepte } };
+      const fremd = { SheetNames:["Notizen"], Sheets:{ Notizen: notizWb.Sheets.Notizen } };
+      const pflicht = ["Rezept-ID","Name","Phasen (JSON)"];
+      const wirft = f => { try{ f(); return false; }catch(e){ return /falsche Datei/.test(e.message); } };
+      return [
+        ["AP0302-1 H8 Import mit entwicklung als Text, Array oder ohne versionen wird mit Feldname abgewiesen",
+          nennt(pruefe("x"), "") && nennt(pruefe([]), "") && nennt(pruefe({}), ".versionen")],
+        ["AP0302-2 H8 Version ohne phasen, ohne v oder mit doppeltem v wird abgewiesen, gültige Entwicklung und null gehen durch",
+          nennt(pruefe({ versionen:[{ v:1 }] }), ".versionen[0].phasen") && nennt(pruefe({ versionen:[{ phasen:[] }] }), ".versionen[0].v")
+            && nennt(pruefe({ versionen:[{ v:1, phasen:[] }, { v:1, phasen:[] }] }), ".versionen[1].v")
+            && pruefe({ versionen:[{ v:1, phasen:basis.phasen }], versuche:[] }).ok && pruefe(null).ok && pruefe(undefined).ok],
+        ["AP0302-3 rezepte als Text statt Array wird abgewiesen statt zu werfen", Import.pruefen({ format:"rezept/1", rezepte:"x" }).ok === false],
+        ["AP0302-4 H6/M14 angehängte Version: nur Rezeptur, mit basisMengeG, herkunft, aktivV, unter 32'000 Zeichen, Bestand unverändert",
+          !/nameKey|rohstoff|_raw/.test(versionText) && versionText.length < ZELLE_MAX_ZEICHEN && version.aktivV === 1
+            && version.versionen[0].basisMengeG === 750 && version.versionen[0].herkunft === "import" && bestand.entwicklung === null],
+        ["AP0302-5 H10 ID einer fehlerhaften Bestandszeile wird nicht noch einmal vergeben",
+          (() => { const alt = [Store.rezepte, Store.rezepteFehlerhaft];
+            try{ Store.rezepte = [{ id:"RZP-080" }]; Store.rezepteFehlerhaft = [{ id:"RZP-081" }, { id:"Zeile 9" }];
+              return Import.naechsteId(Import.alleIds()) === "RZP-082"; }
+            finally{ [Store.rezepte, Store.rezepteFehlerhaft] = alt; } })()],
+        ["AP0302-6 M13 gleiche Namen innerhalb der Importdatei werden erkannt",
+          (() => { const d = Import.doppelteInDatei([{ name:"Brioche" }, { name:"Zopf" }, { name:" brioche" }]);
+            return d.length === 1 && d[0].indizes.join() === "0,2"; })()],
+        ["AP0302-7 M11 Blatt nach Namen trotz vorangestelltem «Notizen», Rückfall mit Hinweis, falsche Datei abgelehnt",
+          blattWaehlen(notizWb, "Rezepte", pflicht, "R").name === "Rezepte" && blattWaehlen(notizWb, "Rezepte", pflicht, "R").hinweis === null
+            && blattWaehlen(umbenannt, "Rezepte", pflicht, "R").name === "Tabelle1" && !!blattWaehlen(umbenannt, "Rezepte", pflicht, "R").hinweis
+            && wirft(() => blattWaehlen(fremd, "Rezepte", pflicht, "R"))],
+        ["AP0302-8 Schreibfehler beim letzten Schritt (Alias): alle Zellen zurückgesetzt, lokale Mappen unverändert",
+          a.erg.ergebnis === "fehler" && a.erg.zurueckgerollt === true && a.unveraendert && leerOderAlt(gwA) && gwA.log.includes("Rezepte!A3")],
+        ["AP0302-9 ohne Fehler: neue Zeile, Version und Alias geschrieben, je Datei eine Sicherung davor",
+          ok.erg.ergebnis === "ok" && !ok.unveraendert && gwOk.zellen["Rezepte!A3"] === "RZP-002" && gwOk.zellen["Rezepte!M2"] === '{"versionen":[]}'
+            && gwOk.zellen["Aliase!A2"] === "Weizenmehl" && gwOk.log.slice(0, 2).join() === "backup:/R,backup:/S"],
+        ["AP0302-10 fremder eTag bei Rohstoffe.xlsx, zu lange Zelle oder falsches Blatt: gar nichts geschrieben, kein Backup",
+          k.erg.ergebnis === "konflikt" && k.erg.stufe === "rohstoffe" && lang.erg.stufe === "plan" && falsch.erg.stufe === "plan"
+            && [gwK, gwLang, gwBlatt].every(g => g.log.length === 0)]
+      ];
+    })()),
     // ---- AP-0308 Entwicklungsmodus Hauptansicht — Testblock (7 Fälle) ----
     // Abnahmekriterium 2: Store.devForm existiert nicht mehr, Store.entw ist sein Ersatz.
     ["AP0308-1 Store.devForm existiert nicht mehr, Store.entw ersetzt es",
@@ -9655,6 +9807,7 @@ async function selfTest(){
           const uebernehmenOk = meldungen.includes("ok") && !meldungen.includes("err")
             && gwU.z.length === vorherU.length && nurErlaubt(gwU.log)
             && [0, 2, 3].every(i => gleich(gwU.z[i], vorherU[i]))
+            && !/nameKey|rohstoff|_raw/.test(gwU.z[1][5])   // AP-0302/H6
             && entwGeschrieben.versionen.length === 2 && entwGeschrieben.versionen.map(v => v.v).join() === "1,2";
           return batchOk && uebernehmenOk; });
       return ergebnisse;
@@ -10512,6 +10665,35 @@ function workbookZelleNachfuehren(workbook, sheetName, addr, wert){
   XLSX.utils.sheet_add_aoa(sheet, [[wert]], { origin: addr });
 }
 
+// AP-0302 (libarius-codefix): schreibt eine Liste von Zellen ganz oder gar nicht. Scheitert eine,
+// werden die bereits geschriebenen in umgekehrter Reihenfolge auf den alten Wert zurueckgesetzt.
+// ziele: [{ pfad, sheet, addr, neu, alt }]. Graph versteht null als «unveraendert», darum "" fuer leer.
+const ZELLE_MAX_ZEICHEN = 32000;   // Excel-Grenze 32'767, Reserve wie Editor.pruefen (V-11)
+function zelleZuLang(ziele){
+  return ziele.find(z => typeof z.neu === "string" && z.neu.length > ZELLE_MAX_ZEICHEN) || null;
+}
+async function zellenSchreiben(gateway, ziele){
+  const geschrieben = [];
+  for(const z of ziele){
+    try{ await gateway.updateCell(z.pfad, z.sheet, z.addr, z.neu); geschrieben.push(z); }
+    catch(e){
+      // Auch die gescheiterte Zelle zuruecksetzen: bei einem Netzabbruch ist offen, ob sie ankam.
+      const offen = [];
+      for(const g of [...geschrieben, z].reverse()){
+        try{ await gateway.updateCell(g.pfad, g.sheet, g.addr, g.alt == null ? "" : g.alt); }
+        catch(e2){ offen.push(g.addr); }
+      }
+      return { ok:false, ziel: z, meldung: e.message, zurueckgerollt: offen.length === 0, offen };
+    }
+  }
+  return { ok:true, geschrieben };
+}
+function workbookZellwert(workbook, sheetName, addr){
+  const sheet = workbook && workbook.Sheets[sheetName];
+  const zelle = sheet && sheet[addr];
+  return zelle && zelle.v != null ? zelle.v : null;
+}
+
 // AP-0301/K1: Import zellgenau statt Ganzdatei-PUT — dasselbe Muster wie protokollSchreiben()
 // oben: eTag pruefen, Backup, dann je Zeile die einzelnen Zellen setzen. Getrennt fuer
 // Rezepte.xlsx (neue Rezeptzeilen + Versions-Updates bestehender Zeilen) und Rohstoffe.xlsx
@@ -10520,75 +10702,81 @@ function workbookZelleNachfuehren(workbook, sheetName, addr, wert){
 // rezWorkbook/rohWorkbook werden dabei lokal mitgefuehrt (Import.anhaengen()/aliasAnhaengen()
 // haengen die neue Zeile an "!ref" an, Umsetzungsschritt 1) — reine Funktion, kein Store/DOM,
 // darum ueber eine gemockte Graph-Schicht testbar (siehe selfTest()).
+// AP-0302 (libarius-codefix): erst alles planen und pruefen (Spalten, Laenge, beide eTags), dann
+// beide Backups, dann alle Zellen in einem Zug ueber zellenSchreiben() — ganz oder gar nicht. Die
+// lokalen Workbooks werden erst nach dem Erfolg nachgefuehrt. versionRezepte: [{ rz, entwicklung }].
 async function importSchreiben(gateway, {
   rezeptePfad, rezWorkbook, rezSheetName, neueRezepte, versionRezepte, aktuellerRezepteETag,
   rohstoffePfad, rohWorkbook, neueAliase, aktuellerRohstoffeETag
 }){
-  let neuerRezepteETag = aktuellerRezepteETag, neuerRohstoffeETag = aktuellerRohstoffeETag;
-  const versionFehler = [];
+  const mitRezepten = neueRezepte.length > 0 || versionRezepte.length > 0, mitAliasen = neueAliase.length > 0;
+  const aliasKopf = ["Variante","Zielname","Gelernt am"];
+  const ziele = [], planFehler = (meldung) => ({ ergebnis:"fehler", stufe:"plan", meldung, zurueckgerollt:true });
 
-  if(neueRezepte.length || versionRezepte.length){
-    let meta;
-    try{ meta = await gateway.getItemMeta(rezeptePfad); }
-    catch(e){ return { ergebnis:"fehler", stufe:"eTag", meldung: e.message }; }
-    if(!aktuellerRezepteETag || meta.eTag !== aktuellerRezepteETag) return { ergebnis:"konflikt", stufe:"rezepte" };
-
-    try{ await gateway.backup(rezeptePfad); }
-    catch(e){ return { ergebnis:"fehler", stufe:"backup", meldung: e.message }; }
-
+  if(mitRezepten){
     const sheet = rezWorkbook.Sheets[rezSheetName];
+    const header = (XLSX.utils.sheet_to_json(sheet, { header:1, raw:true, defval:null })[0]) || [];
+    const fehlt = ["Rezept-ID","Name","Phasen (JSON)"].filter(h => !header.includes(h));
+    if(fehlt.length) return planFehler("Blatt «" + rezSheetName + "» ist kein Rezepteblatt (es fehlt " + fehlt.join(", ") + ")");
+    if(neueRezepte.some(rz => rz.entwicklung) && !header.includes("Entwicklung (JSON)"))
+      return planFehler("Spalte «Entwicklung (JSON)» fehlt, die Versionen gingen verloren");
+    let zeileExcel = XLSX.utils.decode_range(sheet["!ref"]).e.r + 2;   // naechste freie Excel-Zeile (Kopf = Zeile 1)
     for(const rz of neueRezepte){
-      const vorRange = XLSX.utils.decode_range(sheet["!ref"]);
-      const header = (XLSX.utils.sheet_to_json(sheet, { header:1, raw:true, defval:null })[0]) || [];
-      Import.anhaengen(rezWorkbook, rezSheetName, rz);   // haengt die Zeile lokal an "!ref" an
-      const zeileExcel = vorRange.e.r + 2;                // naechste freie Excel-Zeile (Kopf = Zeile 1)
-      const werte = Import.rezeptZeile(header, rz);
-      for(let c = 0; c < werte.length; c++){
-        if(werte[c] == null) continue;
-        try{ await gateway.updateCell(rezeptePfad, rezSheetName, XLSX.utils.encode_col(c) + zeileExcel, werte[c]); }
-        catch(e){ return { ergebnis:"fehler", stufe:"rezept", meldung: e.message }; }
-      }
+      Import.rezeptZeile(header, rz).forEach((wert, c) => {
+        if(wert != null) ziele.push({ pfad: rezeptePfad, sheet: rezSheetName, addr: XLSX.utils.encode_col(c) + zeileExcel, neu: wert, alt: null, wer: rz.name });
+      });
+      zeileExcel++;
     }
     for(const v of versionRezepte){
-      if(!v.rz._raw){ versionFehler.push(v.rz.name + " (Zeilenposition unbekannt)"); continue; }
-      const vHeader = v.rz._raw.spalten, vZeileExcel = v.rz._raw.zeile + 1;
-      const addr = Model.zelladresse(vHeader, "Entwicklung (JSON)", vZeileExcel);
-      if(!addr){ versionFehler.push(v.rz.name + ' (Spalte „Entwicklung (JSON)“ fehlt)'); continue; }
-      const wert = JSON.stringify(v.rz.entwicklung);
-      try{ await gateway.updateCell(rezeptePfad, rezSheetName, addr, wert); workbookZelleNachfuehren(rezWorkbook, rezSheetName, addr, wert); }
-      catch(e){ versionFehler.push(v.rz.name + ": " + e.message); }
+      if(!v.rz._raw) return planFehler(v.rz.name + ": Zeilenposition unbekannt (frisch importiert) — Seite neu laden");
+      const addr = Model.zelladresse(v.rz._raw.spalten, "Entwicklung (JSON)", v.rz._raw.zeile + 1);
+      if(!addr) return planFehler(v.rz.name + ": Spalte «Entwicklung (JSON)» fehlt");
+      ziele.push({ pfad: rezeptePfad, sheet: rezSheetName, addr, neu: JSON.stringify(v.entwicklung),
+        alt: workbookZellwert(rezWorkbook, rezSheetName, addr), wer: v.rz.name });
     }
-    try{ neuerRezepteETag = (await gateway.getItemMeta(rezeptePfad)).eTag; }catch(e){ neuerRezepteETag = null; }
+    const lang = zelleZuLang(ziele);
+    if(lang) return planFehler(lang.wer + ": Zelle " + lang.addr + " wäre " + lang.neu.length + " Zeichen lang (höchstens " + ZELLE_MAX_ZEICHEN + ")");
   }
-
-  if(neueAliase.length){
-    let meta;
-    try{ meta = await gateway.getItemMeta(rohstoffePfad); }
-    catch(e){ return { ergebnis:"fehler", stufe:"eTagRohstoffe", meldung: e.message }; }
-    if(!aktuellerRohstoffeETag || meta.eTag !== aktuellerRohstoffeETag) return { ergebnis:"konflikt", stufe:"rohstoffe" };
-
-    try{ await gateway.backup(rohstoffePfad); }
-    catch(e){ return { ergebnis:"fehler", stufe:"backupRohstoffe", meldung: e.message }; }
-
-    if(!rohWorkbook.Sheets["Aliase"]){
-      try{ await gateway.ensureSheet(rohstoffePfad, "Aliase", ["Variante","Zielname","Gelernt am"]); }
-      catch(e){ return { ergebnis:"fehler", stufe:"aliasBlatt", meldung: e.message }; }
-    }
+  if(mitAliasen){
+    const sheet = rohWorkbook.Sheets["Aliase"];
+    let zeileExcel = sheet && sheet["!ref"] ? XLSX.utils.decode_range(sheet["!ref"]).e.r + 2 : 2;
     for(const a of neueAliase){
-      const sheetVorher = rohWorkbook.Sheets["Aliase"];
-      const vorRange = sheetVorher ? XLSX.utils.decode_range(sheetVorher["!ref"]) : null;
-      Import.aliasAnhaengen(rohWorkbook, a.variante, a.ziel, a.datum);
-      const zeileExcel = vorRange ? vorRange.e.r + 2 : 2;
-      const werte = [a.variante, a.ziel, a.datum];
-      for(let c = 0; c < werte.length; c++){
-        try{ await gateway.updateCell(rohstoffePfad, "Aliase", XLSX.utils.encode_col(c) + zeileExcel, werte[c]); }
-        catch(e){ return { ergebnis:"fehler", stufe:"alias", meldung: e.message }; }
-      }
+      [a.variante, a.ziel, a.datum].forEach((wert, c) =>
+        ziele.push({ pfad: rohstoffePfad, sheet: "Aliase", addr: XLSX.utils.encode_col(c) + zeileExcel, neu: wert, alt: null, wer: a.variante }));
+      zeileExcel++;
     }
-    try{ neuerRohstoffeETag = (await gateway.getItemMeta(rohstoffePfad)).eTag; }catch(e){ neuerRohstoffeETag = null; }
   }
 
-  return { ergebnis:"ok", neuerRezepteETag, neuerRohstoffeETag, versionFehler };
+  // Beide Dateien pruefen, bevor die erste geschrieben wird.
+  for(const [aktiv, pfad, eTag, stufe, stufeFehler] of [
+    [mitRezepten, rezeptePfad, aktuellerRezepteETag, "rezepte", "eTag"],
+    [mitAliasen, rohstoffePfad, aktuellerRohstoffeETag, "rohstoffe", "eTagRohstoffe"]]){
+    if(!aktiv) continue;
+    let meta;
+    try{ meta = await gateway.getItemMeta(pfad); }
+    catch(e){ return { ergebnis:"fehler", stufe: stufeFehler, meldung: e.message, zurueckgerollt:true }; }
+    if(!eTag || meta.eTag !== eTag) return { ergebnis:"konflikt", stufe };
+  }
+  try{
+    if(mitRezepten) await gateway.backup(rezeptePfad);
+    if(mitAliasen) await gateway.backup(rohstoffePfad);
+    // Ein leer angelegtes Aliase-Blatt bleibt bei einem spaeteren Fehler stehen — unschaedlich, nichts wird geloescht.
+    if(mitAliasen && !rohWorkbook.Sheets["Aliase"]) await gateway.ensureSheet(rohstoffePfad, "Aliase", aliasKopf);
+  }catch(e){ return { ergebnis:"fehler", stufe:"backup", meldung: e.message, zurueckgerollt:true }; }
+
+  const erg = await zellenSchreiben(gateway, ziele);
+  if(!erg.ok) return { ergebnis:"fehler", stufe: erg.ziel.sheet === "Aliase" ? "alias" : "rezept",
+    meldung: erg.ziel.wer + ": " + erg.meldung, zurueckgerollt: erg.zurueckgerollt, offen: erg.offen };
+
+  neueRezepte.forEach(rz => Import.anhaengen(rezWorkbook, rezSheetName, rz));
+  versionRezepte.forEach(v => workbookZelleNachfuehren(rezWorkbook, rezSheetName,
+    Model.zelladresse(v.rz._raw.spalten, "Entwicklung (JSON)", v.rz._raw.zeile + 1), JSON.stringify(v.entwicklung)));
+  neueAliase.forEach(a => Import.aliasAnhaengen(rohWorkbook, a.variante, a.ziel, a.datum));
+
+  const eTagNeu = async (pfad) => { try{ return (await gateway.getItemMeta(pfad)).eTag; }catch(e){ return null; } };
+  return { ergebnis:"ok",
+    neuerRezepteETag: mitRezepten ? await eTagNeu(rezeptePfad) : aktuellerRezepteETag,
+    neuerRohstoffeETag: mitAliasen ? await eTagNeu(rohstoffePfad) : aktuellerRohstoffeETag };
 }
 
 /* ---------- App --------------------------------------------------------- */
@@ -10748,7 +10936,7 @@ const App = {
     el("#btnKonto").textContent = "Abmelden (" + name + ")";
     el("#btnKonto").onclick = () => { App.kontomenuSchliessen(); Data.logout(); };
     try{
-      const { rohstoffe, rezepte, fehlerhaft, geladeneAliase, rezWb, rezSheetName, rohWb, rohSheetName } = await loadWorkbooks();
+      const { rohstoffe, rezepte, fehlerhaft, geladeneAliase, rezWb, rezSheetName, rohWb, rohSheetName, blattHinweise } = await loadWorkbooks();
       // Aliase aus dem Blatt «Aliase» (AP-0315) ueberschreiben etwaige veraltete
       // localStorage-Eintraege — sie sind geraeteuebergreifend die aktuellere Quelle.
       CONFIG.aliase = Object.assign({}, CONFIG.aliase, geladeneAliase);
@@ -10788,6 +10976,7 @@ const App = {
         View.meldung("Rezepte und Rohstoffe aus OneDrive geladen.", "ok");
       }
       if(miseMeldung) View.meldung(miseMeldung.text, miseMeldung.art, "Korrekturen");
+      if(blattHinweise.length) View.meldung(blattHinweise.join(" "), "warn", "Blattname");
       return true;
     }catch(e){
       View.meldung("Laden fehlgeschlagen: " + e.message, "err", "Fehler beim Laden");
@@ -12320,6 +12509,7 @@ const App = {
         + "Seite neu laden und erneut versuchen.", "err", "Übernehmen nicht möglich");
       return;
     }
+    let teilweise = false;
     try{
       if(Store.rezepteETag){
         const meta = await Data.getItemMeta(CONFIG.rezeptePfad);
@@ -12334,24 +12524,28 @@ const App = {
           return;
         }
       }
-      await Data.backup(CONFIG.rezeptePfad);
       const header = rz._raw.spalten, zeileExcel = rz._raw.zeile + 1;
       const iPhasen = header.indexOf("Phasen (JSON)"), iEntw = header.indexOf("Entwicklung (JSON)"), iProtokoll = header.indexOf("Protokoll (JSON)");
       if(iPhasen === -1) throw new Error('Spalte "Phasen (JSON)" fehlt in Rezepte.xlsx');
       if(iEntw === -1) throw new Error('Spalte "Entwicklung (JSON)" fehlt in Rezepte.xlsx');
-      // AP-0301/K1, Umsetzungsschritt 4: Store.rezepteWorkbook nach jedem erfolgreichen
-      // Data.updateCell() nachfuehren, damit die In-Memory-Kopie nicht auseinanderlaeuft.
-      const addrPhasenEntw = Model.zelladresse(header, "Phasen (JSON)", zeileExcel), wertPhasenEntw = JSON.stringify(rz.phasen);
-      await Data.updateCell(CONFIG.rezeptePfad, Store.rezepteSheetName, addrPhasenEntw, wertPhasenEntw);
-      workbookZelleNachfuehren(Store.rezepteWorkbook, Store.rezepteSheetName, addrPhasenEntw, wertPhasenEntw);
-      const addrEntwEntw = Model.zelladresse(header, "Entwicklung (JSON)", zeileExcel), wertEntwEntw = JSON.stringify(rz.entwicklung);
-      await Data.updateCell(CONFIG.rezeptePfad, Store.rezepteSheetName, addrEntwEntw, wertEntwEntw);
-      workbookZelleNachfuehren(Store.rezepteWorkbook, Store.rezepteSheetName, addrEntwEntw, wertEntwEntw);
-      if(iProtokoll !== -1 && kopierteVersuche.length){
-        const addrProtokollEntw = Model.zelladresse(header, "Protokoll (JSON)", zeileExcel), wertProtokollEntw = JSON.stringify(rz.protokoll);
-        await Data.updateCell(CONFIG.rezeptePfad, Store.rezepteSheetName, addrProtokollEntw, wertProtokollEntw);
-        workbookZelleNachfuehren(Store.rezepteWorkbook, Store.rezepteSheetName, addrProtokollEntw, wertProtokollEntw);
+      // AP-0302 (libarius-codefix)/H6: rz.phasen ist hier bereits aufgeloest (nameKey, rohstoff samt
+      // _raw je Zutat) — geschrieben wird nur die Rezeptur. Alle Zellen ganz oder gar nicht.
+      const ziele = [["Phasen (JSON)", Import.phasenExport(rz.phasen)], ["Entwicklung (JSON)", rz.entwicklung],
+        ...(iProtokoll !== -1 && kopierteVersuche.length ? [["Protokoll (JSON)", rz.protokoll]] : [])].map(([spalte, wert]) => {
+          const addr = Model.zelladresse(header, spalte, zeileExcel);
+          return { pfad: CONFIG.rezeptePfad, sheet: Store.rezepteSheetName, addr, neu: JSON.stringify(wert), spalte,
+            alt: workbookZellwert(Store.rezepteWorkbook, Store.rezepteSheetName, addr) };
+        });
+      const lang = zelleZuLang(ziele);
+      if(lang) throw new Error(lang.spalte + " wäre " + lang.neu.length + " Zeichen lang (höchstens " + ZELLE_MAX_ZEICHEN + ")");
+      await Data.backup(CONFIG.rezeptePfad);
+      const erg = await zellenSchreiben(Data, ziele);
+      if(!erg.ok){
+        teilweise = !erg.zurueckgerollt;
+        try{ Store.rezepteETag = (await Data.getItemMeta(CONFIG.rezeptePfad)).eTag; }catch(e2){ Store.rezepteETag = null; }
+        throw new Error(erg.meldung);
       }
+      ziele.forEach(x => workbookZelleNachfuehren(Store.rezepteWorkbook, Store.rezepteSheetName, x.addr, x.neu));
       try{ Store.rezepteETag = (await Data.getItemMeta(CONFIG.rezeptePfad)).eTag; }
       catch(e){ Store.rezepteETag = null; }
       z.overlay = null; z.status = "produktiv"; z.aktivV = sp.v;
@@ -12362,7 +12556,9 @@ const App = {
       View.rezept();
     }catch(e){
       zurueckrollen();
-      View.meldung("Übernehmen fehlgeschlagen: " + e.message + " — Rezept in OneDrive nicht verändert.", "err", "Fehler beim Speichern");
+      View.meldung("Übernehmen fehlgeschlagen: " + e.message + (teilweise
+        ? " — das Zurücksetzen ist nicht vollständig gelungen, bitte Rezepte.xlsx prüfen (Sicherung im Backup-Ordner)."
+        : " — Rezept in OneDrive nicht verändert."), "err", "Fehler beim Speichern");
       View.rezept();
     }
   },
@@ -12535,7 +12731,8 @@ const App = {
     Object.assign(st, {
       geprueft: true, fehler: [], rezepte: rezepteIntern,
       unbekannt, zuordnung: Object.fromEntries(unbekannt.map(n => [n, ""])),
-      konflikte, entscheidung: Object.fromEntries(konflikte.map(k => [k.index, "neu"]))
+      konflikte, entscheidung: Object.fromEntries(konflikte.map(k => [k.index, "neu"])),
+      doppelt: Import.doppelteInDatei(rezepteIntern)
     });
     App.importVorschauAktualisieren();
     View.import();
@@ -12566,93 +12763,97 @@ const App = {
     View.import();
   },
 
-  // AP-0301/K1: schreibt zellgenau ueber importSchreiben() statt eine Ganzdatei zu PUTten
-  // (Befund K1 — der alte Weg ueberschrieb bei jedem Import saemtliche Zell-Updates seit dem
-  // letzten Laden, siehe AP-Dokumentation). Store.rezepte/CONFIG.aliase werden weiterhin
-  // optimistisch angewendet (gleiches Prinzip wie App.protokollSpeichern) — schlaegt das
-  // OneDrive-Schreiben fehl, bleibt der Import nur in dieser Sitzung sichtbar, bei einem
-  // erkannten Konflikt wird der Bestand neu geladen (die ungeschriebenen Eintraege fallen dabei weg).
+  // Nach einem Neuladen zeigen st.konflikte auf Objekte des alten Bestands — neu abgleichen,
+  // getroffene Entscheidungen behalten.
+  importNeuAbgleichen(){
+    const st = Store.import;
+    if(!st) return;
+    st.konflikte = Import.konflikte(st.rezepte, Store.rezepte);
+    st.entscheidung = Object.fromEntries(st.konflikte.map(k => [k.index, st.entscheidung[k.index] || "neu"]));
+    App.importVorschauAktualisieren();
+    View.import();
+  },
+
+  // AP-0301/K1: schreibt zellgenau ueber importSchreiben() statt eine Ganzdatei zu PUTten.
+  // AP-0302 (libarius-codefix): der Bestand dieser Sitzung (Store.rezepte, Aliase) aendert sich erst,
+  // wenn OneDrive alles angenommen hat. Bei Konflikt oder Fehler bleibt der Dialog mit allen
+  // Entscheidungen offen und der Bestand wird neu geladen.
   async importUebernehmen(){
     const st = Store.import;
     const heute = heutigesDatumLokal();
 
-    // Zuordnungen sofort als Alias lernen (wirkt ab jetzt in dieser Sitzung fuers Matching).
     const neueAliase = [];
     st.unbekannt.forEach(name => {
-      const zielId = st.zuordnung[name];
-      if(!zielId) return;
-      const ziel = Store.rohstoffe.find(r => r.id === zielId);
-      if(!ziel) return;
-      CONFIG.aliase[Model.normKey(name)] = Model.nameKey(ziel.name);
-      neueAliase.push({ variante: name, ziel: ziel.name, datum: heute });
+      const ziel = st.zuordnung[name] && Store.rohstoffe.find(r => r.id === st.zuordnung[name]);
+      if(ziel) neueAliase.push({ variante: name, ziel: ziel.name, datum: heute });
     });
 
-    const uebernommen = [];
+    const neue = [], versionen = new Map();   // versionen: bestehendes Rezept -> neue entwicklung
     st.rezepte.forEach((rz, i) => {
       const konflikt = st.konflikte.find(k => k.index === i);
       if(konflikt && st.entscheidung[i] === "version"){
-        konflikt.bestehend.entwicklung = Import.alsVersionAnhaengen(konflikt.bestehend, rz, heute);
-        uebernommen.push({ rz: konflikt.bestehend, modus:"version" });
+        const alt = konflikt.bestehend;
+        versionen.set(alt, Import.alsVersionAnhaengen({ entwicklung: versionen.get(alt) || alt.entwicklung }, rz, heute));
       }else{
-        rz.id = Import.naechsteId(Store.rezepte);
-        Model.aufloesen([rz], Store.rohstoffe);
-        Store.rezepte = [...Store.rezepte, rz];
-        uebernommen.push({ rz, modus:"neu" });
+        rz.id = Import.naechsteId([...Import.alleIds(), ...neue]);
+        neue.push(rz);
       }
     });
+    const versionRezepte = [...versionen].map(([rz, entwicklung]) => ({ rz, entwicklung }));
+    const inSitzungUebernehmen = () => {
+      neueAliase.forEach(a => { CONFIG.aliase[Model.normKey(a.variante)] = Model.nameKey(a.ziel); });
+      versionRezepte.forEach(v => { v.rz.entwicklung = v.entwicklung; });
+      Model.aufloesen(neue, Store.rohstoffe);
+      Store.rezepte = [...Store.rezepte, ...neue];
+    };
+    const neuLaden = async () => { await App.datenLaden(msalApp.getActiveAccount()); App.importNeuAbgleichen(); };
 
-    if(Store.rezepteWorkbook && Store.rohstoffeWorkbook){
-      // AP-0301/H11-Schutz, §4.3-Muster: kein Vergleichs-eTag bekannt -> nicht ungeprueft
-      // schreiben, sondern denselben Hinweis wie im Zutaten-Editor zeigen und neu laden.
-      if(!Store.rezepteETag){
-        View.meldung("Der Stand von Rezepte.xlsx konnte zuletzt nicht bestätigt werden — der Bestand wird vor "
-          + "dem Speichern neu geladen. Bitte den Import danach erneut übernehmen.", "warn", "Stand wird geprüft");
-        const konto = msalApp.getActiveAccount();
-        await App.datenLaden(konto);
-        App.importSchliessen();
-        View.liste();
-        return;
-      }
-      try{
-        const ergebnis = await importSchreiben(Data, {
-          rezeptePfad: CONFIG.rezeptePfad, rezWorkbook: Store.rezepteWorkbook, rezSheetName: Store.rezepteSheetName,
-          neueRezepte: uebernommen.filter(u => u.modus === "neu").map(u => u.rz),
-          versionRezepte: uebernommen.filter(u => u.modus === "version"),
-          aktuellerRezepteETag: Store.rezepteETag,
-          rohstoffePfad: CONFIG.rohstoffePfad, rohWorkbook: Store.rohstoffeWorkbook,
-          neueAliase, aktuellerRohstoffeETag: Store.rohstoffeETag
-        });
-
-        if(ergebnis.ergebnis === "konflikt"){
-          const datei = ergebnis.stufe === "rohstoffe" ? "Rohstoffe.xlsx" : "Rezepte.xlsx";
-          View.meldung(datei + " wurde zwischenzeitlich extern geändert — Bestand wird neu geladen. Bitte den "
-            + "Import erneut übernehmen. Es wurde nichts geschrieben.", "warn", "Konflikt erkannt");
-          const konto = msalApp.getActiveAccount();
-          await App.datenLaden(konto);
-        }else if(ergebnis.ergebnis === "fehler"){
-          View.meldung("In OneDrive schreiben fehlgeschlagen: " + ergebnis.meldung + " — im Bestand dieser Sitzung "
-            + "bleibt der Import trotzdem sichtbar.", "err", "Import teilweise übernommen");
-        }else{
-          // AP-0301/M15: Store.rohstoffeETag nach dem Alias-Schreiben nachfuehren — sonst
-          // meldet die naechste Recherche/Aliasaenderung einen Konflikt, der keiner ist.
-          Store.rezepteETag = ergebnis.neuerRezepteETag;
-          if(neueAliase.length) Store.rohstoffeETag = ergebnis.neuerRohstoffeETag;
-          View.meldung(uebernommen.length + " Rezept(e) importiert und nach OneDrive geschrieben."
-            + (ergebnis.versionFehler.length ? " Als Version angehängt, aber Entwicklung nicht gespeichert bei: "
-               + ergebnis.versionFehler.join("; ") + "." : ""),
-            ergebnis.versionFehler.length ? "warn" : "ok", "Import übernommen");
-        }
-      }catch(e){
-        View.meldung("In OneDrive schreiben fehlgeschlagen: " + e.message + " — im Bestand dieser Sitzung bleibt der Import trotzdem sichtbar.",
-          "err", "Import teilweise übernommen");
-      }
-    }else{
-      View.meldung(uebernommen.length + " Rezept(e) importiert (nur im Speicher dieser Sitzung — keine OneDrive-Verbindung).",
+    if(!(Store.rezepteWorkbook && Store.rohstoffeWorkbook)){
+      inSitzungUebernehmen();
+      View.meldung(st.rezepte.length + " Rezept(e) importiert (nur im Speicher dieser Sitzung — keine OneDrive-Verbindung).",
         "warn", "Import übernommen");
+      App.importSchliessen();
+      View.liste();
+      return;
     }
 
-    App.importSchliessen();
-    View.liste();
+    // AP-0301/H11: kein Vergleichs-eTag bekannt -> nicht ungeprueft schreiben, zuerst neu laden.
+    if(!Store.rezepteETag || (neueAliase.length && !Store.rohstoffeETag)){
+      await neuLaden();
+      View.meldung("Der Stand der Dateien konnte zuletzt nicht bestätigt werden — der Bestand wurde neu geladen. "
+        + "Es wurde nichts geschrieben. Bitte erneut übernehmen.", "warn", "Stand geprüft");
+      return;
+    }
+    let ergebnis;
+    try{
+      ergebnis = await importSchreiben(Data, {
+        rezeptePfad: CONFIG.rezeptePfad, rezWorkbook: Store.rezepteWorkbook, rezSheetName: Store.rezepteSheetName,
+        neueRezepte: neue, versionRezepte, aktuellerRezepteETag: Store.rezepteETag,
+        rohstoffePfad: CONFIG.rohstoffePfad, rohWorkbook: Store.rohstoffeWorkbook,
+        neueAliase, aktuellerRohstoffeETag: Store.rohstoffeETag
+      });
+    }catch(e){ ergebnis = { ergebnis:"fehler", stufe:"unerwartet", meldung: e.message, zurueckgerollt:false, offen:[] }; }
+
+    if(ergebnis.ergebnis === "ok"){
+      inSitzungUebernehmen();
+      Store.rezepteETag = ergebnis.neuerRezepteETag;
+      Store.rohstoffeETag = ergebnis.neuerRohstoffeETag;   // AP-0301/M15
+      View.meldung(st.rezepte.length + " Rezept(e) importiert und nach OneDrive geschrieben.", "ok", "Import übernommen");
+      App.importSchliessen();
+      View.liste();
+      return;
+    }
+    if(ergebnis.ergebnis === "konflikt"){
+      await neuLaden();
+      View.meldung((ergebnis.stufe === "rohstoffe" ? "Rohstoffe.xlsx" : "Rezepte.xlsx") + " wurde zwischenzeitlich extern "
+        + "geändert. Es wurde nichts geschrieben, der Bestand ist neu geladen. Bitte erneut übernehmen.", "warn", "Konflikt erkannt");
+      return;
+    }
+    if(ergebnis.stufe !== "plan") await neuLaden();
+    View.meldung("Import nicht übernommen: " + ergebnis.meldung + ". " + (ergebnis.zurueckgerollt
+      ? "In OneDrive ist nichts davon stehen geblieben."
+      : "Das Zurücksetzen ist nicht vollständig gelungen" + ((ergebnis.offen || []).length ? " (Zellen " + ergebnis.offen.join(", ") + ")" : "")
+        + " — bitte Rezepte.xlsx prüfen, die Sicherung liegt im Backup-Ordner."), "err", "Import nicht übernommen");
   },
 
   /* ---------- Export (AP-0315) --------------------------------------------
