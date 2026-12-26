@@ -3762,6 +3762,7 @@ const Import = {
         if(s == null || typeof s !== "object"){ err(sp, "kein Objekt"); return; }
         zahl(`${sp}.nr`, s.nr);
         text(`${sp}.text`, s.text);
+        if(s.sid != null && !Import.SID_RE.test(s.sid)) err(`${sp}.sid`, "keine gültige Schritt-ID (Buchstaben, Ziffern, «-», höchstens 40 Zeichen)");
       });
     });
     return fehler;
@@ -3845,6 +3846,29 @@ const Import = {
     return { ok: fehler.length === 0, fehler };
   },
 
+  // LIBAR-259 (FR-1605): stabile Schritt-ID "sid", damit ein Bild an seinem Schritt haengen bleibt,
+  // auch wenn Schritte umsortiert, eingefuegt oder geloescht werden. Optional: ohne sid ist ein
+  // Schritt vollwertig. schrittKern() ist die EINE Stelle, die einen Schritt auf seine Datenfelder
+  // kuerzt — neue Schrittfelder gehoeren hierhin.
+  SID_RE: /^[A-Za-z0-9-]{1,40}$/,
+  schrittKern(s){ return s.sid ? { nr: s.nr, text: s.text, sid: s.sid } : { nr: s.nr, text: s.text }; },
+  neueSid(){ return "s" + [...crypto.getRandomValues(new Uint8Array(10))].map(b => "abcdefghijklmnopqrstuvwxyz234567"[b & 31]).join(""); },
+  // Ergaenzt fehlende und ersetzt doppelte sids; nur unmittelbar vor einem ohnehin faelligen Schreiben
+  // aufrufen (kein Massenlauf ueber den Bestand). vorlage: bisherige Phasen desselben Rezepts — ein
+  // Schritt ohne sid mit gleichem Text bekommt dessen sid zurueck (Variante aus der Zeit vor den sids).
+  sidsErgaenzen(phasen, vorlage){
+    const alle = l => (l || []).flatMap(ph => ph.schritte || []);
+    const vergeben = new Set();
+    alle(phasen).forEach(s => { if(s.sid && vergeben.has(s.sid)) delete s.sid; else if(s.sid) vergeben.add(s.sid); });
+    alle(phasen).forEach(s => {
+      if(s.sid) return;
+      const alt = alle(vorlage).find(v => v.sid && !vergeben.has(v.sid) && v.text === s.text);
+      s.sid = alt ? alt.sid : Import.neueSid();
+      vergeben.add(s.sid);
+    });
+    return phasen;
+  },
+
   // Entfernt Laufzeitfelder aus einer phasen-Liste (nameKey/rohstoff je Zutat gibt es hier
   // gar nicht erst, aber ueberzaehlige Felder aus einer Entwicklungsversion schon) — geteilt
   // zwischen rezeptZeile()/alsExport() (Feinkonzept §3.2) und der Versions-Speicherung im
@@ -3853,7 +3877,7 @@ const Import = {
     return phasen.map(ph => ({
       name: ph.name,
       zutaten: (ph.zutaten || []).map(z => ({ name: z.name, prozent: z.prozent, einheit: z.einheit })),
-      schritte: (ph.schritte || []).map(s => ({ nr: s.nr, text: s.text }))
+      schritte: (ph.schritte || []).map(Import.schrittKern)
     }));
   },
 
@@ -3864,11 +3888,7 @@ const Import = {
       id: null, name: rz.name, kategorie: rz.kategorie, unterkategorie: rz.unterkategorie || null,
       quelle: rz.quelle || null, basisName: rz.basisName, basisMengeG: rz.basisMengeG,
       sollgewichtG: rz.sollgewichtG, portionen: rz.portionen, einheit: rz.einheit,
-      phasen: rz.phasen.map(ph => ({
-        name: ph.name,
-        zutaten: (ph.zutaten || []).map(z => ({ name: z.name, prozent: z.prozent, einheit: z.einheit })),
-        schritte: (ph.schritte || []).map(s => ({ nr: s.nr, text: s.text }))
-      })),
+      phasen: Import.sidsErgaenzen(Import.phasenExport(rz.phasen)),   // neues Rezept: Schritte bekommen gleich ihre sid
       backprotokoll: (rz.backprotokoll || []).map(e => ({ datum: e.datum, sollG: e.sollG, istG: e.istG, notizen: e.notizen || null })),
       entwicklung: rz.entwicklung || null,
       _raw: null
@@ -4374,9 +4394,10 @@ const Editor = {
         prozent: z.prozent === "" || z.prozent == null ? null : Number(z.prozent),
         einheit: z.einheit
       })),
-      schritte: (ph.schritte || []).map((s, i) => ({
+      schritte: (ph.schritte || []).map((s, i) => Import.schrittKern({
         nr: i + 1,
-        text: typeof s.text === "string" ? s.text.trim() : s.text
+        text: typeof s.text === "string" ? s.text.trim() : s.text,
+        sid: s.sid
       }))
     }));
   },
@@ -9244,6 +9265,40 @@ async function selfTest(){
             && naechsteFreieZeile(XLSX.utils.aoa_to_sheet([["K"]])) === 2 && naechsteFreieZeile(undefined) === 2]
       ];
     })()),
+    // ---- LIBAR-259 (FR-1605): stabile Schritt-ID ----
+    ...(() => {
+      const start = [{ name:"A", zutaten:[{ name:"Mehl", prozent:1, einheit:"g" }], schritte:[{ nr:1, text:"eins" }, { nr:2, text:"zwei" }] },
+                     { name:"B", zutaten:[], schritte:[{ nr:1, text:"drei" }] }];
+      const rezept = { name:"T", kategorie:"K", basisName:"Mehl", basisMengeG:1000, sollgewichtG:1000, portionen:1, einheit:"Stk", phasen:start };
+      const karte = ph => Object.fromEntries(ph.flatMap(p => p.schritte).map(s => [s.text, s.sid]));
+      const intern = Import.zuIntern(rezept), soll = karte(intern.phasen);
+      const sids = Object.values(soll);
+      const datei = rz => JSON.parse(JSON.stringify(Import.alsExportAlle([rz])));
+      const runden = {
+        speichern: ph => Import.sidsErgaenzen(Editor.normalisiert(ph), ph),
+        umsortieren: ph => { const k = Editor.normalisiert(ph); k[0].schritte.reverse(); return Import.sidsErgaenzen(Editor.normalisiert(k), ph); },
+        einfuegen: ph => { const k = Editor.normalisiert(ph); k[0].schritte.splice(1, 0, { nr:9, text:"neu" }); return Import.sidsErgaenzen(Editor.normalisiert(k), ph); },
+        loeschen: ph => { const k = Editor.normalisiert(ph); k[0].schritte.splice(k[0].schritte.findIndex(s => s.text === "neu"), 1); return Import.sidsErgaenzen(k, ph); },
+        exportImport: ph => Import.zuIntern(datei({ ...intern, phasen:ph }).rezepte[0]).phasen,
+        zweimal: ph => runden.exportImport(runden.exportImport(ph)),
+        zelle: ph => JSON.parse(JSON.stringify(Import.phasenExport(ph))),
+        variante: ph => EntwModell.hydrieren(EntwModell.dehydrieren(EntwModell.hydrieren({ status:"entwicklung", versionen:[{ v:1, phasen:Import.phasenExport(ph) }], versuche:[] }))).spalten[0].phasen,
+        alsVersion: ph => Import.alsVersionAnhaengen({}, { phasen:ph }, "2026-12-26").versionen[0].phasen,
+        varianteOhneSid: ph => Import.sidsErgaenzen(JSON.parse(JSON.stringify(ph, (k, v) => k === "sid" ? undefined : v)), ph)
+      };
+      let ph = intern.phasen, gut = 0;
+      Object.values(runden).forEach(f => { ph = f(ph); const ist = karte(ph); if(Object.keys(soll).every(t => ist[t] === soll[t]) && new Set(Object.values(ist)).size === Object.keys(ist).length) gut++; });
+      const doppelt = Import.sidsErgaenzen([{ schritte:[{ nr:1, text:"a", sid:"x1" }, { nr:2, text:"b", sid:"x1" }] }])[0].schritte;
+      return [
+        ["LIBAR259-1 neue Schritte bekommen beim Import je eine eigene, gültige sid", sids.length === 3 && new Set(sids).size === 3 && sids.every(x => Import.SID_RE.test(x))],
+        ["LIBAR259-2 zehn Rundläufe (speichern, umsortieren, einfügen, löschen, Export → Import, Variante …) behalten jede sid", gut === 10],
+        ["LIBAR259-3 Rezept ohne sid bleibt beim Laden, Anzeigen und Exportieren unverändert",
+          JSON.stringify(Import.phasenExport(start)) === JSON.stringify(start) && Import.pruefen({ format:"rezept/1", rezepte:[rezept] }).ok],
+        ["LIBAR259-4 doppelte sid wird ersetzt, ungültige beim Import mit Feldname abgewiesen",
+          doppelt[0].sid === "x1" && doppelt[1].sid !== "x1"
+            && Import.phasenFehler([{ name:"A", zutaten:[], schritte:[{ nr:1, text:"a", sid:"<b>" }] }], "phasen").some(f => f.pfad === "phasen[0].schritte[0].sid")]
+      ];
+    })(),
     // ---- AP-0304 (libarius-codefix): Fremddaten und Transport ----
     ...(await (async () => {
       const t = Model.rechercheTypisieren;
@@ -11568,7 +11623,8 @@ const App = {
     if(!keys.length) return;
 
     const altePhasen = rz.phasen;
-    const neuePhasen = rz.phasen.map(p => ({ ...p, zutaten: p.zutaten.map(z => ({ ...z })) }));
+    const neuePhasen = rz.phasen.map(p => ({ ...p, zutaten: p.zutaten.map(z => ({ ...z })), schritte: (p.schritte || []).map(s => ({ ...s })) }));
+    Import.sidsErgaenzen(neuePhasen);   // LIBAR-259
     keys.forEach(key => {
       const [i, j] = key.split("/").map(Number);
       const z = neuePhasen[i] && neuePhasen[i].zutaten[j];
@@ -11971,7 +12027,7 @@ const App = {
       phasen: rz.phasen.map(ph => ({
         name: ph.name,
         zutaten: (ph.zutaten || []).map(z => ({ name: z.name, prozent: z.prozent, einheit: z.einheit })),
-        schritte: (ph.schritte || []).map(s => ({ nr: s.nr, text: s.text }))
+        schritte: (ph.schritte || []).map(Import.schrittKern)
       })),
       vorschauBestaetigt: false,
       konflikt: null
@@ -12078,7 +12134,7 @@ const App = {
   async zutatenEditorSpeichern(){
     const ed = Store.zutatenEditor, rz = Store.aktuellesRezept, tab = Store.offene[Store.aktivIdx];   // AP-0306/H14
     if(!ed || !rz || ed.rezeptId !== rz.id || !ed.vorschauBestaetigt) return;
-    const normPhasen = Editor.normalisiert(ed.phasen);
+    const normPhasen = Import.sidsErgaenzen(Editor.normalisiert(ed.phasen), rz.phasen);   // LIBAR-259
     const pruefung = Editor.pruefen(normPhasen, rz);
     if(!pruefung.ok) return;
 
@@ -12673,7 +12729,7 @@ const App = {
     const sp = z.spalten.find(s => s.v === ov.v);
     if(!sp) return;
     const altePhasen = rz.phasen, alteEntwicklung = rz.entwicklung, alteProtokoll = rz.protokoll;
-    rz.phasen = Import.phasenExport(sp.phasen);
+    rz.phasen = Import.sidsErgaenzen(Import.phasenExport(sp.phasen), altePhasen);   // LIBAR-259
     Model.aufloesen([rz], Store.rohstoffe);
     rz.entwicklung = EntwModell.dehydrieren({ ...z, aktivV: sp.v, status:"produktiv" });
     const kopierteVersuche = (sp.versuche || []).map(v => ({

@@ -65,6 +65,7 @@ AP-0315. Format für Import und Export von Rezepten — identisch mit dem intern
 | `phasen` | Array\<Phase\> | ja | mindestens 1 Eintrag |
 | `backprotokoll` | Array\<Backeintrag\> | nein | Default `[]` |
 | `entwicklung` | Entwicklung \| null | nein | Default `null` — Struktur siehe unten. Beim Import wird die Grundform geprüft (Objekt, `versionen` als Array, je Version ein eindeutiges `v` und `phasen` als Array); sonst unverändert durchgereicht (Export → Import ist verlustfrei) |
+| `bilder` | Array\<Bild\> | nein | **angekündigt** (O-24, EB-2), noch nicht ausgewertet: Bilder zum Rezept. Metadaten führt das Blatt «Bilder» in `Rezepte.xlsx`. Eine Datei ohne das Feld bleibt gültig, ein vorhandenes Feld wird beim Import heute übergangen |
 
 ### Phase
 
@@ -88,6 +89,7 @@ AP-0315. Format für Import und Export von Rezepten — identisch mit dem intern
 |---|---|---|---|
 | `nr` | number | ja | fortlaufend innerhalb der Phase |
 | `text` | string | ja | nicht leer |
+| `sid` | string | nein | stabile Schritt-ID (LIBAR-259), je Rezept eindeutig, Buchstaben/Ziffern/`-`, höchstens 40 Zeichen. Vergibt die App beim Import und beim nächsten regulären Speichern; sie bleibt beim Umsortieren, Einfügen, Löschen, Exportieren und Importieren erhalten. Eine Datei ohne `sid` bleibt gültig |
 
 ### Backeintrag
 
