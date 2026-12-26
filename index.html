@@ -3638,13 +3638,25 @@ function blattWaehlen(workbook, blattname, pflichtspalten, datei){
   return { name: ersatz, hinweis: `Blatt «${blattname}» fehlt in ${datei} — verwendet wird «${ersatz}».` };
 }
 
+// Codereview M19: Zelladressen rechnen ab A1. Beginnt der benutzte Bereich spaeter (leere Spalte A),
+// liefert SheetJS die Tabelle verschoben — updateCell traefe die falsche Spalte. Bereich auf A1 ziehen.
+function blaetterAbA1(workbook){
+  Object.values(workbook.Sheets).forEach(sheet => {
+    if(!sheet["!ref"]) return;
+    const ref = XLSX.utils.decode_range(sheet["!ref"]);
+    ref.s = { r:0, c:0 };
+    sheet["!ref"] = XLSX.utils.encode_range(ref);
+  });
+  return workbook;
+}
+
 async function loadWorkbooks(){
   const [rezBuf, rohBuf] = await Promise.all([
     Data.readWorkbook(CONFIG.rezeptePfad),
     Data.readWorkbook(CONFIG.rohstoffePfad)
   ]);
-  const rezWb = XLSX.read(rezBuf, { type: "array", cellDates: true });
-  const rohWb = XLSX.read(rohBuf, { type: "array", cellDates: true });
+  const rezWb = blaetterAbA1(XLSX.read(rezBuf, { type: "array", cellDates: true }));
+  const rohWb = blaetterAbA1(XLSX.read(rohBuf, { type: "array", cellDates: true }));
   const rezBlatt = blattWaehlen(rezWb, "Rezepte", ["Rezept-ID", "Name", "Phasen (JSON)"], "Rezepte.xlsx");
   const rohBlatt = blattWaehlen(rohWb, "Rohstoffe", ["Name"], "Rohstoffe.xlsx");
   const rezSheetName = rezBlatt.name, rohSheetName = rohBlatt.name;
@@ -9214,6 +9226,11 @@ async function selfTest(){
           blattWaehlen(notizWb, "Rezepte", pflicht, "R").name === "Rezepte" && blattWaehlen(notizWb, "Rezepte", pflicht, "R").hinweis === null
             && blattWaehlen(umbenannt, "Rezepte", pflicht, "R").name === "Tabelle1" && !!blattWaehlen(umbenannt, "Rezepte", pflicht, "R").hinweis
             && wirft(() => blattWaehlen(fremd, "Rezepte", pflicht, "R"))],
+        ["LIBAR28-1 M19 Tabelle beginnt erst in Spalte B: Adresse trifft trotzdem die richtige Zelle",
+          (() => { const sh = {}; XLSX.utils.sheet_add_aoa(sh, [["Rezept-ID","Name"],["R1","x"]], { origin:"B1" }); sh["!ref"] = "B1:C2";
+            blaetterAbA1({ Sheets:{ R:sh } });
+            const aoa = XLSX.utils.sheet_to_json(sh, { header:1, raw:true, defval:null });
+            return sh[Model.zelladresse(aoa[0], "Name", 2)].v === "x"; })()],
         ["AP0302-8 Schreibfehler beim letzten Schritt (Alias): alle Zellen zurückgesetzt, lokale Mappen unverändert",
           a.erg.ergebnis === "fehler" && a.erg.zurueckgerollt === true && a.unveraendert && leerOderAlt(gwA) && gwA.log.includes("Rezepte!A3")],
         ["AP0302-9 ohne Fehler: neue Zeile, Version und Alias geschrieben, je Datei eine Sicherung davor",
@@ -11637,7 +11654,7 @@ const App = {
     const felder = {};
     feldsatz.felder.forEach(f => { felder[f.key] = f.typ === "bool" ? false : ""; });
     Store.protokollEintrag = {
-      datum: new Date().toISOString().slice(0, 10),
+      datum: heutigesDatumLokal(),
       soll: feldsatz.kernSollIst ? Math.round(rz.sollgewichtG * Store.faktor) : "",
       ist: "",
       notizen: "",
@@ -12222,7 +12239,7 @@ const App = {
   entwVarianteHinzufuegen(ausV){
     const rz = Store.aktuellesRezept;
     if(!rz) return;
-    const heute = new Date().toISOString().slice(0, 10);
+    const heute = heutigesDatumLokal();
     let z = View.entwSicherstellen(rz);
     if(!z){
       const v1 = { v:1, datum: heute, notiz:"Startpunkt, Kopie der produktiven Rezeptur",
@@ -12397,7 +12414,7 @@ const App = {
     const feldsatz = Verfahren.feldsatz(rz.verfahren);
     const felder = {};
     feldsatz.felder.forEach(f => { felder[f.key] = f.typ === "bool" ? false : ""; });
-    z.overlay = { typ:"bewertung", v, datum: new Date().toISOString().slice(0, 10),
+    z.overlay = { typ:"bewertung", v, datum: heutigesDatumLokal(),
       sollG: feldsatz.kernSollIst ? Math.round(rz.sollgewichtG * Store.faktor) : "",
       istG:"", bewertung:3, erkenntnis:"", felder, merkmale:{} };
     View.rezept();
@@ -12502,7 +12519,7 @@ const App = {
           "warn", "Rahmen unvollständig");
     }
     const phasen = Calc.rahmenHerleiten(zielwerte, zuckerart);
-    const heute = new Date().toISOString().slice(0, 10);
+    const heute = heutigesDatumLokal();
     const naechsteV = z.spalten.reduce((m, s) => Math.max(m, s.v || 0), 0) + 1;
     z.spalten.push({ v: naechsteV, datum: heute, notiz: "Rahmen aus Zielwerten hergeleitet",
       herkunft: z.basis, eingeklappt: false, phasen, versuche: [] });
@@ -12623,7 +12640,7 @@ const App = {
       // sind Laufzeitfelder und duerfen nicht am neuen Namen haengen bleiben.
       ph.zutaten[zi] = { name: kandidat.name, prozent: zu.prozent * faktor, einheit: zu.einheit };
     }));
-    const heute = new Date().toISOString().slice(0, 10);
+    const heute = heutigesDatumLokal();
     const naechsteV = z.spalten.reduce((m, s) => Math.max(m, s.v || 0), 0) + 1;
     const notiz = "Substitution: " + alt.name + " → " + kandidat.name
       + (anzahl > 1 ? " (" + anzahl + "×)" : "")
