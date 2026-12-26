@@ -259,6 +259,15 @@ Preis- und Nährwertzellen samt Quelle/Stand schreibt).
 | `Mehltyp` | Text: `Weissmehl`, `Halbweissmehl`, `Ruchmehl`, `Roggenmehl`, `Dinkelmehl`, `Hartweizen` | Auf allen Zeilen der Kategorie Mehl. Eine Zutat, die Mehl ohne Typ nennt (`Mehl`, `Farina`, `Flour`, Gross-/Kleinschreibung egal), wird dem Rohstoff mit Mehltyp `Weissmehl` zugeordnet; bei mehreren die tiefste Rohstoff-ID. |
 | `Kakaoanteil (%)` | Zahl (z. B. `70`; als Excel-Prozentformat `0.7` wird auf `70` normiert) | Auf Schokoladen-/Kakaozeilen. Eine Zutat mit Schokoladenwort (`Schokolade`, `Kuvertüre`, `Couverture`, `Cioccolato`, `Chocolate`) **und** Prozentangabe wird dem Schokoladen-Rohstoff (Name enthält ein Schokoladenwort) mit dem nächsten Kakaoanteil zugeordnet; bei Gleichstand dem höheren. Ohne Prozentangabe bleibt sie unaufgelöst. |
 
+## Arbeitszeit und Stundenlohn (M17)
+
+### `arbeitszeitH` in «Protokoll (JSON)» (LIBAR-250, FR-508)
+
+Kernfeld jedes Protokolleintrags, unabhängig vom Verfahren: Ist-Arbeitszeit der Charge in
+Dezimalstunden (≥ 0), z. B. `{ "datum": "2026-11-24", "sollG": 2400, "istG": 2400, "arbeitszeitH": 5 }`.
+Ohne Angabe fehlt der Schlüssel und die Arbeitszeit gilt als unbekannt; die App schreibt nie `0` als
+Platzhalter. «Backprotokoll (JSON)» kennt das Feld nicht und bleibt unverändert.
+
 ## Export
 
 Export erzeugt exakt dieses Format — einzeln (aktuelles Rezept) oder gesamt (ganzer Bestand).

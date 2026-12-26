@@ -2405,6 +2405,14 @@ const Model = {
     return rohstoffe;
   },
 
+  // LIBAR-250 (FR-508): Dezimalstunden >= 0, Komma oder Punkt. Leer -> null, unbrauchbar -> NaN.
+  stundenLesen(wert){
+    const text = wert == null ? "" : String(wert).trim();
+    if(!text) return null;
+    const n = Number(text.replace(",", "."));
+    return Number.isFinite(n) && n >= 0 ? n : NaN;
+  },
+
   // Fehlerpfad (AP-0302 Schritt 2): ungültiges JSON in einer Zeile stoppt nicht
   // den ganzen Import — die Zeile landet in fehlerhaft[] statt in rezepte[].
   parseRezepte(aoa){
@@ -2471,6 +2479,9 @@ const Model = {
             sollG: zahlOderNull(e && e.sollG),
             istG: zahlOderNull(e && e.istG),
             notizen: (e && e.notizen) || null,
+            // LIBAR-250 (FR-508): Ist-Arbeitszeit in Dezimalstunden. Fehlt sie oder ist sie
+            // unbrauchbar, fehlt der Schluessel («unbekannt») — nie 0.
+            ...(h => h == null || Number.isNaN(h) ? {} : { arbeitszeitH: h })(Model.stundenLesen(e && e.arbeitszeitH)),
             felder: (e && e.felder && typeof e.felder === "object") ? e.felder : null
           }))
           .filter(e => e.datum && /^\d{4}-\d{2}-\d{2}$/.test(e.datum));
@@ -5099,6 +5110,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">
 const bewertungSicher = (n) => Math.max(0, Math.min(5, Number(n) || 0));
 const nf = (v,d=1) => v==null ? "—" : Number(v).toFixed(d);
 const chf = (v) => v==null ? "—" : "CHF " + Number(v).toFixed(2);
+const stundenText = h => String(Math.round(h * 100) / 100) + " h";   // LIBAR-250: Dezimalstunden
 const pct = (v,d=1) => v==null ? "—" : (v*100).toFixed(d) + " %";
 
 const View = {
@@ -6908,12 +6920,13 @@ const View = {
     };
     const log = protokollSortiert.length ? `
       <table class="log">
-        <tr><th>Datum</th><th class="num">Soll</th><th class="num">Ist</th><th class="num">Abw.</th><th>Notiz</th><th>Verfahrenswerte</th></tr>
+        <tr><th>Datum</th><th class="num">Soll</th><th class="num">Ist</th><th class="num">Abw.</th><th class="num">Arbeitszeit</th><th>Notiz</th><th>Verfahrenswerte</th></tr>
         ${protokollSortiert.map(e => `<tr>
           <td>${esc(e.datum)}</td>
           <td class="num">${e.sollG != null ? e.sollG + " g" : "—"}</td>
           <td class="num">${e.istG != null ? e.istG + " g" : "—"}</td>
           <td class="num">${e.sollG != null && e.istG != null ? nf(Calc.schwundEintrag(e.sollG,e.istG)*-100,1) + " %" : "—"}</td>
+          <td class="num">${e.arbeitszeitH != null ? stundenText(e.arbeitszeitH) : "unbekannt"}</td>
           <td>${esc(e.notizen||"")}</td>
           <td>${feldzeile(e)}</td></tr>`).join("")}
       </table>` : '<div class="hint">Noch kein Eintrag — Schwund unbekannt.</div>';
@@ -6973,6 +6986,9 @@ const View = {
         ${pFeldsatz.kernSollIst ? `
         <label class="lb-protokoll lb-protokoll--feld"><span class="lbl">Soll (g)</span><input id="peSoll" type="number" inputmode="numeric" min="1" step="1" value="${esc(pe.soll)}"></label>
         <label class="lb-protokoll lb-protokoll--feld"><span class="lbl">Ist (g)</span><input id="peIst" type="number" inputmode="numeric" min="1" step="1" value="${esc(pe.ist)}"></label>` : ""}
+        <!-- LIBAR-250 (FR-508): Kernfeld fuer jedes Verfahren. type=text, damit «5h» eine Meldung
+             ergibt; type=number lieferte dafuer stillschweigend leer. -->
+        <label class="lb-protokoll lb-protokoll--feld"><span class="lbl">Arbeitszeit (h)</span><input id="peArbeitszeit" type="text" inputmode="decimal" value="${esc(pe.arbeitszeit)}" placeholder="z. B. 1.5"></label>
         ${pFeldsatz.felder.map(peFeldInput).join("")}
         <label class="lb-protokoll lb-protokoll--feld"><span class="lbl">Notizen</span>
           <input id="peNotizen" type="text" value="${esc(pe.notizen)}" placeholder="z. B. Kruste zu hell, Ofen 10 °C höher"></label>
@@ -7194,6 +7210,7 @@ const View = {
         inp.addEventListener(f.typ === "bool" ? "change" : "input",
           e => { pe.felder[f.key] = f.typ === "bool" ? e.target.checked : e.target.value; });
       });
+      el("#peArbeitszeit").addEventListener("input", e => { pe.arbeitszeit = e.target.value; });
       el("#peNotizen").addEventListener("input", e => { pe.notizen = e.target.value; });
       el("#btnProtokollAbbrechen").addEventListener("click", () => { Store.protokollEintrag = null; View.rezept(); });
       el("#btnProtokollSpeichern").addEventListener("click", (e) => {
@@ -10563,6 +10580,31 @@ async function selfTest(){
         if(sicher.aktiv && sicher.aktiv.focus) sicher.aktiv.focus();
       }
     })()],
+    // LIBAR-250 (FR-508): Ist-Arbeitszeit je Protokolleintrag.
+    ...(() => {
+      const fall = (name, fn) => { try{ return [name, fn() === true]; }catch(e){ return [name, false]; } };
+      const kopf = ["Rezept-ID","Name","Phasen (JSON)","Backprotokoll (JSON)","Verfahren","Protokoll (JSON)"];
+      const lesen = (prot, back) => Model.parseRezepte([kopf, ["R1","X","[]",JSON.stringify(back || []),"Backen",prot ? JSON.stringify(prot) : null]]).rezepte[0].protokoll;
+      const gemischt = [
+        { datum:"2026-01-01", sollG:1000, istG:900, notizen:null },
+        { datum:"2026-02-01", sollG:1000, istG:880, notizen:null, arbeitszeitH:5 } ];
+      return [
+        fall("LIBAR250-1 Rundlauf: arbeitszeitH 5 und 0.75 ueberstehen Schreiben und Lesen; 0 ist ein gueltiger Wert",
+          () => { const l = lesen([5, 0.75, 0].map((h, i) => ({ datum:"2026-11-2" + i, arbeitszeitH:h })));
+            return l.map(e => e.arbeitszeitH).join() === "5,0.75,0" && lesen(JSON.parse(JSON.stringify(l)))[0].arbeitszeitH === 5; }),
+        fall("LIBAR250-2 Alteintrag ohne Feld, Backprotokoll und unbrauchbare Werte (Text, negativ): Schluessel fehlt, nie 0",
+          () => lesen([{ datum:"2026-11-24" }, { datum:"2026-11-25", arbeitszeitH:"viel" }, { datum:"2026-11-26", arbeitszeitH:-1 },
+              { datum:"2026-11-27", arbeitszeitH:"" }]).every(e => !("arbeitszeitH" in e))
+            && !("arbeitszeitH" in lesen(null, [{ datum:"2026-11-24", sollG:10, istG:9 }])[0])),
+        fall("LIBAR250-3 Schwund mit gemischtem Bestand unveraendert (0.10 und 0.12 -> 0.11), mit und ohne Arbeitszeit",
+          () => { const l = lesen(gemischt); return l[1].arbeitszeitH === 5 && nah(Calc.schwundAktuell(l), 0.11, 0.0001)
+            && Calc.schwundAktuell(l) === Calc.schwundAktuell(lesen(gemischt.map(({ arbeitszeitH, ...e }) => e))); }),
+        fall("LIBAR250-4 Eingabe: 5 und 1,5 gelten; leer -> null (nicht 0); -1, «5h» und «viel» -> NaN (Meldung statt Verlust)",
+          () => Model.stundenLesen("5") === 5 && Model.stundenLesen("1,5") === 1.5 && Model.stundenLesen(" ") === null
+            && Model.stundenLesen(null) === null && Model.stundenLesen("0") === 0
+            && ["-1","5h","viel"].every(v => Number.isNaN(Model.stundenLesen(v))))
+      ];
+    })(),
     // LIBAR-183/REQ-210, 231, 301: Zutatenverzeichnis und etikett/1.
     ...(() => {
       const z = (name, prozent) => ({ name, nameKey: name.toLowerCase(), prozent, einheit:"g" });
@@ -11733,6 +11775,7 @@ const App = {
       datum: heutigesDatumLokal(),
       soll: feldsatz.kernSollIst ? Math.round(rz.sollgewichtG * Store.faktor) : "",
       ist: "",
+      arbeitszeit: "",
       notizen: "",
       felder
     };
@@ -11750,6 +11793,8 @@ const App = {
     const ist = eingabe.ist === "" || eingabe.ist == null ? null : Number(eingabe.ist);
     if(soll != null && !(soll > 0)){ View.meldung("Soll (g) muss grösser als 0 sein.", "err", "Eintrag unvollständig"); return; }
     if(ist != null && !(ist > 0)){ View.meldung("Ist (g) muss grösser als 0 sein.", "err", "Eintrag unvollständig"); return; }
+    const stunden = Model.stundenLesen(eingabe.arbeitszeit);
+    if(Number.isNaN(stunden)){ View.meldung("Arbeitszeit (h) muss eine Zahl ab 0 sein, z. B. 1.5.", "err", "Eintrag unvollständig"); return; }
     const feldsatz = Verfahren.feldsatz(rz.verfahren);
     const felder = {};
     feldsatz.felder.forEach(f => {
@@ -11770,6 +11815,7 @@ const App = {
       datum,
       ...(soll != null ? { sollG: soll } : {}),
       ...(ist != null ? { istG: ist } : {}),
+      ...(stunden != null ? { arbeitszeitH: stunden } : {}),
       notizen: (eingabe.notizen || "").trim() || null,
       ...(Object.keys(felder).length ? { felder } : {})
     };
