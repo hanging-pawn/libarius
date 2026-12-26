@@ -37,6 +37,7 @@ CONFIG · Model · Calc · Data · Store · View · Dev · App
 | UI-Grundgerüst, Liste, Suche, Phasen | AP-0301 | steht |
 | Skalierung, Einheiten | AP-0303 | steht |
 | Kosten, Nährwerte | AP-0304 | steht |
+| Arbeitszeit, Stundenlohn, Selbstkosten | LIBAR-250 bis LIBAR-252 | gebaut, Ablage siehe `FORMAT.md`; erstes Speichern gegen das echte OneDrive steht aus |
 | Login + OneDrive laden | AP-0302 | implementiert — Abnahme (Mac + iPad) durch Gianluca aussteht |
 | Backprotokoll erfassen + speichern | AP-0305 | abgenommen (Live-Test Gianluca 02.09.2026 gegen echtes OneDrive) |
 | Druck / PDF | AP-0306 | implementiert — Layout/Seitenumbrüche im echten PDF-Druck nicht live geprüft, Abnahme durch Gianluca aussteht |

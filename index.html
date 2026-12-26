@@ -248,6 +248,8 @@ table.log th{text-align:left;font-size:.75rem;text-transform:uppercase;letter-sp
   color:var(--muted);font-weight:600;padding:.3rem 0;border-bottom:1px solid var(--line)}
 table.log td{padding:.45rem 0;border-bottom:1px solid var(--line)}
 table.log td.num{text-align:right}
+table.kosten-arbeit th.num{text-align:right}   /* LIBAR-252 */
+table.kosten-arbeit .num{padding-left:8px;white-space:nowrap}
 /* AP-0313: Vergleichstabelle. Mehrere Referenzspalten passen auf dem iPad nicht nebeneinander —
    die Tabelle scrollt darum in ihrem eigenen Container statt die Seite breit zu machen.
    Die Markierung «> 20 % Abweichung» trägt zusätzlich zur Farbe eine Glyphe und Fettschrift,
@@ -707,6 +709,8 @@ table.zutaten td.menge:not(:has(.korrektur-soll)){color:var(--ink)}
 /* AP-0307 (libarius-gestaltung), R-45: Warntext ("unbekannter Rohstoff",
    "fehlerhaft (Zeile …)") ist bereits durch das Wort selbst erklaert — Graphit mit
    einer "!"-Glyphe genuegt, keine der drei roten Rollen betroffen. */
+/* LIBAR-252: in Hinweiszeilen umbrechbar, sonst liegen zwei Zeilen aufeinander (Telefon). */
+.hint .warn-inline{display:inline;line-height:inherit}
 .warn-inline{font-size:13px;color:var(--ink)}
 .warn-inline::before{content:"! "}
 /* LIBAR-47: Hinweis auf eine Regel-Zuordnung (Mehltyp/Kakaoanteil) — leiser Nebentext. */
@@ -3177,6 +3181,26 @@ const Calc = {
     if(rezept.stundenlohn != null) return { wert: rezept.stundenlohn, quelle:"rezept" };
     if(global != null) return { wert: global, quelle:"global" };
     return { wert: CONFIG.stundenlohnVorgabe, quelle:"vorgabe" };
+  },
+
+  // LIBAR-252 (FR-409 bis FR-411): Selbstkosten einer Charge. Waren = Rohstoffsumme OHNE Schwund-
+  // Zuschlag, FR-401 bis FR-403 (Calc.kosten) bleiben davon unberuehrt. Stunden: Ist des neusten
+  // Protokolleintrags, sonst Soll; sie gelten je Charge und werden nie mit dem Faktor skaliert.
+  // gueltigFaktor: Chargengroesse, fuer die sie erfasst wurden (null = nicht bekannt).
+  selbstkosten(rezept, faktor, lohnGlobal){
+    const waren = Calc.kosten(rezept, faktor, null).roh, lohn = Calc.stundenlohn(rezept, lohnGlobal);
+    const neuster = (rezept.protokoll || []).reduce((a, e) => !a || String(e.datum || "") >= String(a.datum || "") ? e : a, null);
+    let art = null, h = null, datum = null, gueltigFaktor = null;
+    if(neuster && neuster.arbeitszeitH != null){
+      art = "ist"; h = neuster.arbeitszeitH; datum = neuster.datum;
+      if(neuster.sollG > 0 && rezept.sollgewichtG > 0) gueltigFaktor = neuster.sollG / rezept.sollgewichtG;
+    }else if(rezept.arbeitszeitSollH != null){
+      art = "soll"; h = rezept.arbeitszeitSollH; gueltigFaktor = rezept.arbeitszeitFaktor || null;
+    }
+    const arbeit = h == null ? null : h * lohn.wert, selbst = waren + (arbeit || 0);
+    const n = rezept.portionen * faktor, je = v => v == null || !n ? null : v / n;
+    return { waren, arbeit, selbst, proPortion: { waren: je(waren), arbeit: je(arbeit), selbst: je(selbst) },
+      art, h, datum, lohn, gueltigFaktor };
   },
 
   naehrwerte(rezept, faktor){
@@ -5933,6 +5957,26 @@ const View = {
   // LIBAR-44: Formular "Batch definieren" (Store.batchForm, sitzungslokal). Vorschau alt/neu
   // je Zutat und Sollgewicht; Speichern ruft App.batchDefinitionSpeichern (LIBAR-43). Waehrend
   // des Schreibens sind beide Knoepfe gesperrt (kein Doppel-Absenden, vgl. LIBAR-27).
+  // LIBAR-252 (FR-410, FR-411): drei Werte getrennt, je Charge und je Portion.
+  selbstkostenHtml(rz, faktor, lohnGlobal){
+    const k = Calc.selbstkosten(rz, faktor, lohnGlobal), rund = v => String(Math.round(v * 100) / 100);
+    const zeile = (name, wert, je) => `<tr><td>${name}</td><td class="num">${chf(wert)}</td><td class="num">${chf(je)}</td></tr>`;
+    const lohn = (Number.isInteger(k.lohn.wert) ? k.lohn.wert + ".–" : k.lohn.wert.toFixed(2)) + "/h";
+    const lohnText = { rezept:"Stundenlohn dieses Rezepts ", global:"Stundenlohn für alle Rezepte ", vorgabe:"Vorgabe " }[k.lohn.quelle] + lohn;
+    const art = k.art === "ist" ? "Ist" : "Soll";
+    // 1 % Spielraum: das Soll eines Eintrags ist auf ganze Gramm gerundet.
+    const andereCharge = k.gueltigFaktor != null && Math.abs(k.gueltigFaktor - faktor) > 0.01 * faktor;
+    return `<table class="log kosten-arbeit">
+        <tr><th></th><th class="num">Charge</th><th class="num">pro ${esc(rz.einheit || "Portion")}</th></tr>
+        ${zeile("Warenkosten", k.waren, k.proPortion.waren)}
+        ${zeile("Arbeitskosten" + (k.art ? " (" + art + ")" : ""), k.arbeit, k.proPortion.arbeit)}
+        ${zeile("Selbstkosten", k.selbst, k.proPortion.selbst)}
+      </table>
+      ${k.art ? `<div class="hint">Arbeitszeit ${stundenText(k.h)} ${art}${k.datum ? " vom " + esc(k.datum) : ""} · ${lohnText}</div>`
+        : '<div class="hint"><span class="warn-inline" style="margin-left:0">Arbeitszeit unbekannt — Selbstkosten nur Waren</span></div>'}
+      ${andereCharge ? `<div class="hint"><span class="warn-inline" style="margin-left:0">${art}-Arbeitszeit gilt für Faktor ${rund(k.gueltigFaktor)}</span>, gezeigt wird Faktor ${rund(faktor)}.</div>` : ""}
+      <div class="hint">Warenkosten = Rohstoffkosten ohne Schwund-Zuschlag</div>`;
+  },
   batchFormular(rz, schwund, form){
     const r = Model.batchFormPruefen(rz, form.batchG, form.portionen, schwund);
     const s = Calc.schwundSicher(schwund);
@@ -6996,15 +7040,14 @@ const View = {
     };
     const log = protokollSortiert.length ? `
       <table class="log">
-        <tr><th>Datum</th><th class="num">Soll</th><th class="num">Ist</th><th class="num">Abw.</th><th class="num">Arbeitszeit</th><th>Notiz</th><th>Verfahrenswerte</th></tr>
+        <tr><th>Datum</th><th class="num">Soll</th><th class="num">Ist</th><th class="num">Abw.</th><th>Notiz</th><th>Verfahrenswerte</th></tr>
         ${protokollSortiert.map(e => `<tr>
           <td>${esc(e.datum)}</td>
           <td class="num">${e.sollG != null ? e.sollG + " g" : "—"}</td>
           <td class="num">${e.istG != null ? e.istG + " g" : "—"}</td>
           <td class="num">${e.sollG != null && e.istG != null ? nf(Calc.schwundEintrag(e.sollG,e.istG)*-100,1) + " %" : "—"}</td>
-          <td class="num">${e.arbeitszeitH != null ? stundenText(e.arbeitszeitH) : "unbekannt"}</td>
           <td>${esc(e.notizen||"")}</td>
-          <td>${feldzeile(e)}</td></tr>`).join("")}
+          <td>${[e.arbeitszeitH != null ? "Arbeitszeit: " + stundenText(e.arbeitszeitH) : "Arbeitszeit unbekannt", feldzeile(e)].filter(Boolean).join(" · ")}</td></tr>`).join("")}
       </table>` : '<div class="hint">Noch kein Eintrag — Schwund unbekannt.</div>';
 
     const fehlendHinweis = (arr, was) => arr.length
@@ -7085,8 +7128,8 @@ const View = {
       <div class="noprint lb-protokollform">
         ${afFeld("afStunden", "Soll-Arbeitszeit je Charge (h)", af.stunden, "unbekannt")}
         ${afFeld("afFaktor", "Gilt für Faktor", af.faktor, "z. B. 12")}
-        ${afFeld("afLohn", "Stundenlohn dieses Rezepts (CHF/h)", af.lohn, "wie alle Rezepte")}
-        ${afFeld("afGlobal", "Stundenlohn für alle Rezepte (CHF/h)", af.global, "Vorgabe " + CONFIG.stundenlohnVorgabe)}
+        ${afFeld("afLohn", "Stundenlohn Rezept (CHF/h)", af.lohn, "wie alle Rezepte")}
+        ${afFeld("afGlobal", "Stundenlohn alle (CHF/h)", af.global, "Vorgabe " + CONFIG.stundenlohnVorgabe)}
         <div class="actions noprint">
           <button id="btnArbeitSpeichern"${af.speichert ? " disabled" : ""}>${af.speichert ? "Speichert …" : "Speichern"}</button>
           <button class="ghost" id="btnArbeitAbbrechen"${af.speichert ? " disabled" : ""}>Abbrechen</button>
@@ -7185,6 +7228,7 @@ const View = {
           <div class="hint">Gesamt = Rohstoffkosten ÷ (1 − Schwund)</div>
           ${preisalterHinweis}
           ${rechercheButton}
+          ${View.selbstkostenHtml(rz, f, Store.einstellungen.stundenlohn)}
           ${arbeitForm}`)}
 
         ${metaBlock("protokoll", "Verfahren & Protokoll",
@@ -10792,6 +10836,43 @@ async function selfTest(){
           () => { const pr = x => Import.pruefen({ format:"rezept/1", rezepte:[{ ...voll, ...x }] });
             return pr({ arbeitszeitH:5, arbeitszeitFaktor:12, stundenlohn:35 }).ok && pr({}).ok && pr({ arbeitszeitH:null }).ok
               && [{ arbeitszeitH:5, arbeitszeitFaktor:0 }, { arbeitszeitH:-1, arbeitszeitFaktor:1 }, { stundenlohn:0 }, { stundenlohn:"40" }].every(x => pr(x).fehler.length === 1); })
+      ];
+    })(),
+    // LIBAR-252 (FR-409 bis FR-411): Waren-, Arbeits- und Selbstkosten. Referenz Pollenkracker
+    // 24.11.2026: Waren 33.86 CHF, 5 h, 30 Portionen, Schwund 48 % (darf nicht einfliessen).
+    ...(() => {
+      const fall = (name, fn) => { try{ return [name, fn() === true]; }catch(e){ return [name, false]; } };
+      const rezept = extra => ({ name:"Pollenkracker", basisMengeG:1000, sollgewichtG:2400, portionen:30, einheit:"Pack",
+        phasen:[{ name:"T", zutaten:[{ name:"Teig", prozent:1, einheit:"g", rohstoff:{ kostenProKg:33.86 } }], schritte:[] }],
+        protokoll:[{ datum:"2026-11-24", sollG:2400, istG:1248, arbeitszeitH:5 }], ...extra });
+      const ohneH = [{ datum:"2026-11-24", sollG:2400, istG:1248 }];
+      const text = h => h.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+      const r2 = v => v.toFixed(2);
+      return [
+        fall("LIBAR252-1 Pollenkracker: Charge 33.86 / 200.00 / 233.86, je Portion 1.13 / 6.67 / 7.80 (Ist 5 h x Vorgabe 40)",
+          () => { const k = Calc.selbstkosten(rezept(), 1, null);
+            return k.art === "ist" && k.datum === "2026-11-24" && [k.waren, k.arbeit, k.selbst].map(r2).join() === "33.86,200.00,233.86"
+              && [k.proPortion.waren, k.proPortion.arbeit, k.proPortion.selbst].map(r2).join() === "1.13,6.67,7.80"; }),
+        fall("LIBAR252-2 Anzeige: sechs Werte getrennt beschriftet, «Vorgabe 40.–/h», nie 2.17 (Waren mit Schwund-Zuschlag); FR-402 rechnet unveraendert",
+          () => { const h = text(View.selbstkostenHtml(rezept(), 1, null));
+            return ["Warenkosten","Arbeitskosten","Selbstkosten","33.86","200.00","233.86","1.13","6.67","7.80","Vorgabe 40.–/h"].every(x => h.includes(x)) && !h.includes("2.17")
+              && nah(Calc.kosten(rezept(), 1, 0.48).proPortion, 2.1705, 0.001); }),
+        fall("LIBAR252-3 ohne Ist gilt das Soll, gekennzeichnet; Faktor 6 statt 12: weiter 5 h, Hinweis «Soll-Arbeitszeit gilt für Faktor 12»",
+          () => { const rz = rezept({ protokoll: ohneH, arbeitszeitSollH:5, arbeitszeitFaktor:12 });
+            const h12 = text(View.selbstkostenHtml(rz, 12, null)), h6 = text(View.selbstkostenHtml(rz, 6, null));
+            return Calc.selbstkosten(rz, 12, null).art === "soll" && Calc.selbstkosten(rz, 6, null).arbeit === 200
+              && h12.includes("Soll") && !h12.includes("gilt für Faktor") && h6.includes("5 h") && h6.includes("Soll-Arbeitszeit gilt für Faktor 12"); }),
+        fall("LIBAR252-4 ohne Arbeitszeit: Arbeitskosten «—», Selbstkosten = Waren mit Hinweis, nirgends 0.00",
+          () => { const rz = rezept({ protokoll: ohneH }), k = Calc.selbstkosten(rz, 1, null), h = text(View.selbstkostenHtml(rz, 1, null));
+            return k.arbeit === null && k.proPortion.arbeit === null && r2(k.selbst) === "33.86" && r2(k.proPortion.selbst) === "1.13"
+              && h.includes("Arbeitszeit unbekannt — Selbstkosten nur Waren") && h.includes("—") && !h.includes("0.00"); }),
+        fall("LIBAR252-5 Lohn: Rezept 35 -> 175.00, global 45 -> 225.00; neuster Eintrag zaehlt, auch wenn er nicht zuletzt steht",
+          () => Calc.selbstkosten(rezept({ stundenlohn:35 }), 1, 45).arbeit === 175 && Calc.selbstkosten(rezept(), 1, 45).arbeit === 225
+            && Calc.selbstkosten(rezept({ protokoll:[{ datum:"2026-11-24", arbeitszeitH:5 }, { datum:"2026-10-01", arbeitszeitH:9 }] }), 1, null).h === 5),
+        fall("LIBAR252-6 Ist-Stunden einer anderen Chargengroesse: Hinweis mit dem Faktor des Eintrags (28800 g von 2400 g = 12)",
+          () => { const rz = rezept({ protokoll:[{ datum:"2026-11-24", sollG:28800, arbeitszeitH:5 }] });
+            return text(View.selbstkostenHtml(rz, 1, null)).includes("Ist-Arbeitszeit gilt für Faktor 12")
+              && !text(View.selbstkostenHtml(rz, 12, null)).includes("gilt für Faktor"); })
       ];
     })(),
     // LIBAR-183/REQ-210, 231, 301: Zutatenverzeichnis und etikett/1.
