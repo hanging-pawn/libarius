@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<!-- LIBAR-257 (M18, NFR-22, FR-1601, FR-1602): Testseite, gehoert nicht zur App. img-src und
+     connect-src sind hier absichtlich weit, damit die Seite zeigt, welche Adressen OneDrive nutzt. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net/npm/@azure/ https://cdn.sheetjs.com/xlsx-0.20.3/; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; frame-src https://login.microsoftonline.com; object-src 'none'; base-uri 'self'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>libarius — Bildtest</title>
+<link rel="stylesheet" href="../../design/libarius.css">
+<style>
+  body{margin:0}
+  main{max-width:860px;margin:0 auto;padding:0 20px 84px}
+  h1,h2,p{margin:0}
+  h2{font-size:17px;font-weight:500;padding-top:28px}
+  button,select,input{font:inherit;color:inherit;min-height:56px}
+  button{background:none;border:0;border-bottom:1px solid var(--lb-graphit);padding:0 8px;margin-right:16px;cursor:pointer}
+  button:disabled{color:var(--lb-neben);cursor:default}
+  #einfuegen{min-height:112px;border:1px solid var(--lb-graphit);padding:0 8px;overflow:hidden}
+  #einfuegen img{max-height:84px;max-width:100%}
+  table{border-collapse:collapse;width:100%}
+  td{vertical-align:top;padding:0 12px 0 0;overflow-wrap:anywhere}
+  td:nth-child(2){white-space:nowrap}
+  textarea{width:100%;box-sizing:border-box;height:280px;font:13px/20px ui-monospace,Menlo,monospace}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@5.20.0/lib/msal-browser.min.js" integrity="sha384-BKJ+kjoakw9D0sBwXPGRgwzJ2kKnBmmfwmmqJzegTw5TPuxu+6VTbE/y3pf/833/" crossorigin="anonymous"></script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" integrity="sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT" crossorigin="anonymous"></script>
+</head>
+<body class="lb lb-papier">
+<main>
+  <h1 class="lb-titel">Bildtest</h1>
+  <p>Zuerst in <a href="../../">Libarius</a> anmelden, dann im selben Tab hierher zurück. Testdateien landen nur im OneDrive-Ordner «Libarius-Bildtest». Den Ordner kannst du danach selbst löschen.</p>
+
+  <h2>1. Anzeige aus OneDrive</h2>
+  <button type="button" id="anzeige">Anzeige messen</button>
+
+  <h2>2. Foto verkleinern</h2>
+  <p>Ein Foto aus der Mediathek wählen, danach eines über «Dateien» (HEIC).</p>
+  <input type="file" id="fotos" multiple accept="image/*,.heic,.heif" aria-label="Fotos wählen">
+
+  <h2>3. Hochladen</h2>
+  <p>Starten, dann den Bildschirm kurz sperren und das WLAN einmal aus- und einschalten. Die Seite macht von selbst weiter.</p>
+  <button type="button" id="hochladen">20 Testfotos hochladen</button>
+
+  <h2>4. Einfügen</h2>
+  <p>Quelle wählen, dort ein Bild kopieren, ins Feld tippen und einsetzen.</p>
+  <select id="quelle" aria-label="Quelle"><option>Fotos</option><option>Safari</option><option>Screenshot</option><option>Dateien</option><option>Notizen</option></select>
+  <div id="einfuegen" contenteditable="true" role="textbox" aria-label="Bild hier einsetzen"></div>
+
+  <h2>Ergebnis</h2>
+  <table><tbody id="tabelle"></tbody></table>
+  <button type="button" id="kopieren">Ergebnis kopieren</button><span id="kopiert" role="status"></span>
+  <textarea id="text" readonly aria-label="Ergebnis als Text"></textarea>
+</main>
+<script>
+"use strict";
+const ORDNER = "/Libarius-Bildtest", GRAPH = "https://graph.microsoft.com/v1.0/me/drive";
+const ANZAHL = 20, LANGE_SEITE = 2048, GRENZE_MS = 3000;
+const $ = id => document.getElementById(id);
+const QUELLEN = [...$("quelle").options].map(o => o.value);
+
+/* ---- Ergebnis: ueberlebt das Neuladen, weil iPadOS Seiten im Hintergrund verwirft ---- */
+const PUNKTE = ["Anmeldung übernommen", "Miniatur ohne Token (img)", "Miniatur per fetch ohne Token", "Miniatur per fetch mit Token",
+  "Vollbild per fetch und Blob-URL", "Verkleinern auf 2048 px", "HEIC lesbar", "Aufnahmezeit vor dem Neukodieren lesbar",
+  "Upload: Median unter 3 s", "Upload: 20 von 20 angekommen", "Upload: Unterbruch überstanden",
+  ...QUELLEN.map(q => "Einfügen aus " + q), "XLSX.CFB vorhanden"];
+let werte = {};
+try{ werte = JSON.parse(localStorage.getItem("libarius.bildtest") || "{}") || {}; }catch(e){ werte = {}; }
+function melde(punkt, ok, messwert){
+  werte[punkt] = { ok, messwert:String(messwert) };
+  try{ localStorage.setItem("libarius.bildtest", JSON.stringify(werte)); }catch(e){ /* Anzeige genuegt */ }
+  zeige();
+}
+function zeige(){
+  const wort = p => !werte[p] ? "offen" : werte[p].ok === null ? "läuft" : werte[p].ok ? "ja" : "nein";
+  $("tabelle").replaceChildren(...PUNKTE.map(p => {
+    const tr = document.createElement("tr");
+    for(const t of [p, wort(p), werte[p] ? werte[p].messwert : ""]){ const td = document.createElement("td"); td.textContent = t; tr.append(td); }
+    return tr;
+  }));
+  $("text").value = ["Libarius Bildtest " + new Date().toLocaleString("de-CH"), navigator.userAgent, "",
+    ...PUNKTE.map(p => [p, wort(p), werte[p] ? werte[p].messwert : ""].join(" | "))].join("\n");
+}
+const ms = n => Math.round(n) + " ms";
+const kb = n => Math.round(n / 1024) + " KB";
+const fehler = e => (e && e.name || "Fehler") + ": " + (e && e.message || e);
+const median = l => { const s = [...l].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+
+/* ---- Anmeldung: nur die bestehende Anmeldung der App, kein eigenes Fenster ---- */
+let app = null;
+async function token(){
+  if(!app){
+    const antwort = await fetch("../../config.json");
+    if(!antwort.ok) throw new Error("config.json nicht ladbar");
+    const c = await antwort.json();
+    const neu = new msal.PublicClientApplication({
+      auth: { clientId:c.clientId, authority:"https://login.microsoftonline.com/" + c.tenantId, redirectUri:c.redirectUri },
+      cache: { cacheLocation:"localStorage" } });
+    await neu.initialize();
+    app = neu;
+  }
+  const konto = app.getActiveAccount() || app.getAllAccounts()[0];
+  if(!konto) throw new Error("nicht angemeldet, zuerst in Libarius anmelden");
+  return (await app.acquireTokenSilent({ scopes:["Files.ReadWrite", "User.Read"], account:konto })).accessToken;
+}
+async function graph(pfad, opt = {}){
+  const t = await token();
+  const antwort = await fetch(GRAPH + pfad, { ...opt, headers:{ Authorization:"Bearer " + t, ...(opt.headers || {}) } });
+  if(!antwort.ok) throw Object.assign(new Error("Graph antwortet mit " + antwort.status), { status:antwort.status });
+  return antwort;
+}
+const ablegen = (name, blob, opt = {}) => graph("/root:" + encodeURI(ORDNER + "/" + name) + ":/content", { ...opt, method:"PUT", body:blob, headers:{ "Content-Type":"image/jpeg" } });
+
+/* Gezeichnetes Testfoto mit Rauschen, damit die Dateigroesse einem echten Foto nahekommt. */
+async function testfoto(nr){
+  const c = document.createElement("canvas"); c.width = LANGE_SEITE; c.height = 1536;
+  const x = c.getContext("2d"), kachel = document.createElement("canvas"); kachel.width = kachel.height = 256;
+  const k = kachel.getContext("2d"), d = k.createImageData(256, 256);
+  for(let i = 0; i < d.data.length; i += 4){ const v = 110 + Math.random() * 60; d.data[i] = v + 40; d.data[i + 1] = v; d.data[i + 2] = v - 40; d.data[i + 3] = 255; }
+  k.putImageData(d, 0, 0);
+  x.fillStyle = x.createPattern(kachel, "repeat"); x.fillRect(0, 0, c.width, c.height);
+  x.fillStyle = "#2a2724"; x.font = "200px sans-serif"; x.fillText("Test " + nr, 200, 800);
+  const blob = await alsJpeg(c); c.width = c.height = 0;
+  return blob;
+}
+const alsJpeg = c => new Promise((ja, nein) => c.toBlob(b => b ? ja(b) : nein(new Error("Kodieren fehlgeschlagen")), "image/jpeg", 0.85));
+function bildLaden(url){
+  return new Promise((ja, nein) => { const b = new Image(); b.onload = () => ja(b); b.onerror = () => nein(new Error("Bild lädt nicht")); b.src = url; });
+}
+
+/* ---- 1 Anzeige ---- */
+async function messe(punkt, arbeit){
+  const t0 = performance.now();
+  try{ const zusatz = await arbeit(); melde(punkt, true, ms(performance.now() - t0) + (zusatz ? ", " + zusatz : "")); }
+  catch(e){ melde(punkt, false, fehler(e)); }
+}
+async function blobAnzeigen(antwort){
+  if(!antwort.ok) throw new Error("Status " + antwort.status);
+  const blob = await antwort.blob(), url = URL.createObjectURL(blob);
+  try{ const b = await bildLaden(url); return b.naturalWidth + " × " + b.naturalHeight + " px, " + kb(blob.size) + ", von " + new URL(antwort.url).host; }
+  finally{ URL.revokeObjectURL(url); }
+}
+async function anzeigeMessen(){
+  try{ await token(); melde("Anmeldung übernommen", true, "ohne neues Fenster"); }
+  catch(e){ melde("Anmeldung übernommen", false, fehler(e)); return; }
+  let id, thumb;
+  try{
+    id = (await (await ablegen("anzeige.jpg", await testfoto(0))).json()).id;
+    for(let i = 0; i < 5 && !thumb; i++){            // Miniaturen entstehen erst kurz nach dem Hochladen
+      if(i) await new Promise(r => setTimeout(r, 1500));
+      const satz = (await (await graph("/items/" + id + "/thumbnails")).json()).value;
+      thumb = satz && satz[0] && satz[0].large && satz[0].large.url;
+    }
+    if(!thumb) throw new Error("OneDrive liefert keine Miniatur");
+  }catch(e){ for(const p of PUNKTE.slice(1, id ? 4 : 5)) melde(p, false, fehler(e)); if(!id) return; }
+  if(thumb){
+    await messe("Miniatur ohne Token (img)", async () => { const b = await bildLaden(thumb); return b.naturalWidth + " px breit, von " + new URL(thumb).host; });
+    await messe("Miniatur per fetch ohne Token", async () => blobAnzeigen(await fetch(thumb, { cache:"no-store" })));
+    await messe("Miniatur per fetch mit Token", async () => blobAnzeigen(await graph("/items/" + id + "/thumbnails/0/large/content")));
+  }
+  await messe("Vollbild per fetch und Blob-URL", async () => blobAnzeigen(await graph("/items/" + id + "/content")));
+}
+
+/* ---- 2 Verkleinern, HEIC, Aufnahmezeit ---- */
+/* Sucht den EXIF-Block (JPEG und HEIC) und liest DateTimeOriginal (0x9003), sonst DateTime (0x0132). */
+function aufnahmezeit(puffer){
+  const u = new Uint8Array(puffer), v = new DataView(puffer);
+  for(let i = 0; i + 14 < u.length; i++){
+    if(u[i] !== 0x45 || u[i + 1] !== 0x78 || u[i + 2] !== 0x69 || u[i + 3] !== 0x66 || u[i + 4] || u[i + 5]) continue;
+    const t = i + 6, le = u[t] === 0x49 && u[t + 1] === 0x49;
+    if(!le && !(u[t] === 0x4D && u[t + 1] === 0x4D)) continue;
+    try{
+      const lies = (pos, tag) => {
+        for(let n = v.getUint16(pos, le), e = pos + 2; n > 0; n--, e += 12) if(v.getUint16(e, le) === tag) return e;
+        return 0;
+      };
+      const text = e => String.fromCharCode(...u.subarray(t + v.getUint32(e + 8, le), t + v.getUint32(e + 8, le) + 19));
+      const ifd0 = t + v.getUint32(t + 4, le), zeiger = lies(ifd0, 0x8769);
+      const original = zeiger && lies(t + v.getUint32(zeiger + 8, le), 0x9003), einfach = lies(ifd0, 0x0132);
+      if(original) return text(original);
+      if(einfach) return text(einfach);
+    }catch(e){ /* zufaelliger Treffer oder defekter Block: weitersuchen */ }
+  }
+  return null;
+}
+async function fotoPruefen(datei){
+  const puffer = await datei.arrayBuffer(), u = new Uint8Array(puffer, 0, Math.min(12, puffer.byteLength));
+  const heic = String.fromCharCode(...u.subarray(4, 8)) === "ftyp";
+  const zeit = aufnahmezeit(puffer);
+  const punkt = heic ? "HEIC lesbar" : "Verkleinern auf 2048 px";      // eigene Zeile, damit HEIC den JPEG-Wert nicht ueberschreibt
+  if(!heic) melde("Aufnahmezeit vor dem Neukodieren lesbar", !!zeit, zeit || "keine gefunden");
+  const url = URL.createObjectURL(datei), t0 = performance.now();
+  try{
+    const b = await bildLaden(url), f = Math.min(1, LANGE_SEITE / Math.max(b.naturalWidth, b.naturalHeight));
+    const c = document.createElement("canvas"); c.width = Math.round(b.naturalWidth * f); c.height = Math.round(b.naturalHeight * f);
+    c.getContext("2d").drawImage(b, 0, 0, c.width, c.height);
+    const blob = await alsJpeg(c), dauer = performance.now() - t0;
+    melde(punkt, true, ms(dauer) + ", " + b.naturalWidth + " × " + b.naturalHeight + " → " + c.width + " × " + c.height + " px, "
+      + kb(datei.size) + " → " + kb(blob.size) + ", Speicher gerechnet " + Math.round((b.naturalWidth * b.naturalHeight + c.width * c.height) * 4 / 1048576) + " MB" + (heic ? ", Aufnahmezeit " + (zeit || "keine gefunden") : ""));
+    c.width = c.height = 0;
+  }catch(e){ melde(punkt, false, fehler(e)); }
+  finally{ URL.revokeObjectURL(url); }
+}
+
+/* ---- 3 Hochladen: Warteschlange in IndexedDB, damit Sperre und Neuladen nichts verlieren ---- */
+function db(){
+  return new Promise((ja, nein) => {
+    const r = indexedDB.open("libarius-bildtest", 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore("schlange", { keyPath:"name" }); };
+    r.onsuccess = () => ja(r.result); r.onerror = () => nein(r.error);
+  });
+}
+async function speicher(art, arbeit){
+  const d = await db();
+  try{ return await new Promise((ja, nein) => { const tx = d.transaction("schlange", art), r = arbeit(tx.objectStore("schlange")); tx.oncomplete = () => ja(r && r.result); tx.onerror = tx.onabort = () => nein(tx.error); }); }
+  finally{ d.close(); }
+}
+let laeuft = false, wecker = 0;
+const alleFotos = () => speicher("readonly", s => s.getAll());
+async function schlangeAbarbeiten(){
+  if(laeuft) return;
+  laeuft = true; clearTimeout(wecker); $("hochladen").disabled = true;
+  try{
+    for(;;){
+      const alle = await alleFotos(), offen = alle.filter(f => !f.fertig);
+      if(!alle.length) return;
+      melde("Upload: 20 von 20 angekommen", null, (alle.length - offen.length) + " von " + alle.length + " hochgeladen");
+      if(!offen.length) break;
+      const f = offen[0], ab = new AbortController(), uhr = setTimeout(() => ab.abort(), 30000), t0 = performance.now();
+      try{
+        const antwort = await ablegen(f.name, f.puffer, { signal:ab.signal });
+        await antwort.json();
+        await speicher("readwrite", s => s.put({ ...f, fertig:true, dauer:performance.now() - t0 }));
+      }catch(e){
+        await speicher("readwrite", s => s.put({ ...f, versuche:f.versuche + 1 }));
+        const text = "Unterbruch bei " + f.name + ", Versuch " + (f.versuche + 1) + ": " + fehler(e);
+        if(f.versuche + 1 >= 30){ melde("Upload: 20 von 20 angekommen", false, text); return; }
+        melde("Upload: Unterbruch überstanden", null, text);
+        wecker = setTimeout(schlangeAbarbeiten, Math.min(15000, 1000 * 2 ** Math.min(4, f.versuche)));
+        return;
+      }finally{ clearTimeout(uhr); }
+    }
+    await uploadAuswerten();
+  }catch(e){ melde("Upload: 20 von 20 angekommen", false, fehler(e)); }
+  finally{ laeuft = false; $("hochladen").disabled = false; }
+}
+async function uploadAuswerten(){
+  const alle = await alleFotos(), m = median(alle.map(f => f.dauer)), wieder = alle.reduce((n, f) => n + f.versuche, 0);
+  melde("Upload: Median unter 3 s", m < GRENZE_MS, "Median " + ms(m) + ", langsamstes " + ms(Math.max(...alle.map(f => f.dauer))) + ", je rund " + kb(median(alle.map(f => f.puffer.byteLength))));
+  const da = new Map((await (await graph("/root:" + encodeURI(ORDNER) + ":/children?$select=name,size&$top=999")).json()).value.map(x => [x.name, x.size]));
+  const gut = alle.filter(f => da.get(f.name) === f.puffer.byteLength).length;
+  melde("Upload: 20 von 20 angekommen", gut === ANZAHL, gut + " von " + ANZAHL + " im Ordner, Grösse geprüft");
+  if(wieder) melde("Upload: Unterbruch überstanden", gut === ANZAHL, wieder + " Wiederholungen");
+  else{ delete werte["Upload: Unterbruch überstanden"]; melde("Upload: Unterbruch überstanden", false, "kein Unterbruch aufgetreten, Test wiederholen"); }
+}
+async function hochladenStarten(){
+  $("hochladen").disabled = true;
+  try{
+    await token();
+    const lauf = new Date().toISOString().replace(/\D/g, "").slice(0, 14), fotos = [];
+    for(let i = 1; i <= ANZAHL; i++) fotos.push({ name:"test-" + lauf + "-" + String(i).padStart(2, "0") + ".jpg", puffer:await (await testfoto(i)).arrayBuffer(), versuche:0, fertig:false });
+    await speicher("readwrite", s => { s.clear(); for(const f of fotos) s.put(f); });
+  }catch(e){ melde("Upload: 20 von 20 angekommen", false, fehler(e)); $("hochladen").disabled = false; return; }
+  await schlangeAbarbeiten();
+}
+async function weitermachen(){
+  try{ if((await alleFotos()).some(f => !f.fertig)) await schlangeAbarbeiten(); }catch(e){ /* ohne IndexedDB gibt es nichts fortzusetzen */ }
+}
+
+/* ---- 4 Einfuegen ---- */
+async function eingefuegt(ev){
+  ev.preventDefault();
+  const quelle = $("quelle").value, daten = ev.clipboardData, arten = [...daten.types].join(", ") || "keine";
+  const datei = [...daten.files].find(f => /^image\//.test(f.type));
+  if(!datei){ melde("Einfügen aus " + quelle, false, "kein Bild, geliefert: " + arten); return; }
+  const url = URL.createObjectURL(datei);
+  try{ const b = await bildLaden(url); $("einfuegen").replaceChildren(b); melde("Einfügen aus " + quelle, true, datei.type + ", " + b.naturalWidth + " × " + b.naturalHeight + " px, " + kb(datei.size)); }
+  catch(e){ melde("Einfügen aus " + quelle, false, datei.type + ", " + fehler(e)); }
+  finally{ URL.revokeObjectURL(url); }
+}
+
+$("anzeige").addEventListener("click", async ev => { ev.target.disabled = true; try{ await anzeigeMessen(); }finally{ ev.target.disabled = false; } });
+$("fotos").addEventListener("change", async ev => { for(const d of [...ev.target.files]) try{ await fotoPruefen(d); }catch(e){ melde("Verkleinern auf 2048 px", false, fehler(e)); } });
+$("hochladen").addEventListener("click", hochladenStarten);
+$("einfuegen").addEventListener("paste", eingefuegt);
+$("kopieren").addEventListener("click", async () => {
+  zeige();
+  try{ await navigator.clipboard.writeText($("text").value); $("kopiert").textContent = "Kopiert."; }
+  catch(e){ $("text").focus(); $("text").select(); $("kopiert").textContent = "Text ist markiert, bitte kopieren."; }
+});
+window.addEventListener("online", weitermachen);
+document.addEventListener("visibilitychange", () => { if(!document.hidden) weitermachen(); });
+melde("XLSX.CFB vorhanden", !!(window.XLSX && XLSX.CFB && typeof XLSX.CFB.read === "function" && typeof XLSX.CFB.write === "function"), "SheetJS " + (window.XLSX ? XLSX.version : "fehlt"));
+weitermachen();
+</script>
+</body>
+</html>
