@@ -39,8 +39,14 @@ Beispielrezept. Sie sind Vorlage, nicht Anwendung.
 
 ## Grundsatz
 
-Papier mit Linienraster. Keine Karten, keine Schatten, keine Rundungen, keine Fotos,
-kein Dunkelmodus. Rot ist ausschliesslich Linie.
+Papier mit Linienraster. Keine Karten, keine Schatten, keine Rundungen, kein Dunkelmodus.
+Rot ist ausschliesslich Linie.
+
+**Fotos sind eingeklebte Belege im Notizheft** (Entscheid O-24, Gianluca, 26.12.2026; ersetzt den
+früheren Ausschluss von Fotos). Ein Foto zeigt, wie etwas aussehen soll oder ausgesehen hat, es
+schmückt nicht. Keine Rundung, kein Schatten, kein Rahmen. Die Höhe ist ein ganzzahliges Vielfaches
+des Rasters: 28 px, im Kochmodus 38 px. Masse, Farbe oder Graustufe und das Titelbild im Kopf folgen
+nach dem Entscheid am Entwurf (LIBAR-266).
 
 ## Raster
 
