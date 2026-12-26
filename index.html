@@ -1979,6 +1979,7 @@ const CONFIG = {
   clientId: null, tenantId: "common", redirectUri: null,
   rezeptePfad: null, rohstoffePfad: null, backupOrdner: "/Backups",
   schwundFenster: 3,
+  stundenlohnVorgabe: 40,   // LIBAR-251 (FR-408): CHF/h, solange im Blatt «Einstellungen» nichts steht
   zellenWarnung: 25000,
   // AP-0318: Aussengrenze der App (Feinkonzept §6b.5). Zeigt auf eine selbst gehostete
   // Funktion, die den eigentlichen LLM-Schlüssel haelt (nie im Repo) und die vier Pfade
@@ -2051,6 +2052,7 @@ const CONFIG = {
 // "== null"-Pruefungen vorbeirutscht (NaN == null ist false) und dann in jede Rechnung
 // hineinrechnet ("roh += NaN" -> "CHF NaN" im ganzen Rezept). Number.isFinite() faengt auch
 // Infinity/-Infinity ab.
+const nanAlsNull = v => Number.isNaN(v) ? null : v;
 const zahlOderNull = v => { if(v == null || v === "") return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
 // AP-0305/M1: lokales Datum (Europe/Zurich) statt new Date().toISOString(), das in UTC rechnet
 // und bei einem Save vor 01:00/02:00 MESZ auf den Vortag springt — Backup-Dateiname und die
@@ -2413,6 +2415,38 @@ const Model = {
     return Number.isFinite(n) && n >= 0 ? n : NaN;
   },
 
+  // Wie stundenLesen, aber > 0 (Bezugsfaktor, Stundenlohn).
+  positivLesen(wert){ const n = Model.stundenLesen(wert); return n === 0 ? NaN : n; },
+
+  // LIBAR-251 (FR-407, FR-408, Entscheide O-20 B und O-21 A): Soll-Arbeitszeit je Charge mit
+  // Bezugsfaktor und Lohn je Rezept in der Rezeptzeile, globaler Lohn im Blatt «Einstellungen».
+  ARBEIT_SPALTEN: { stunden:"Arbeitszeit (h)", faktor:"Arbeitszeit Faktor", lohn:"Stundenlohn (CHF/h)" },
+  EINSTELLUNGEN: { blatt:"Einstellungen", kopf:["Einstellung","Wert"], lohn:"Stundenlohn (CHF/h)" },
+  // zeileExcel null = Zeile fehlt noch. aoa null = Blatt fehlt.
+  parseEinstellungen(aoa){
+    const r = (aoa || []).findIndex(z => z && String(z[0] == null ? "" : z[0]).trim() === Model.EINSTELLUNGEN.lohn);
+    const wert = r > -1 ? Model.positivLesen(aoa[r][1]) : null;
+    return { stundenlohn: nanAlsNull(wert), zeileExcel: r > -1 ? r + 1 : null, unlesbar: Number.isNaN(wert) };
+  },
+  // Formulareingaben -> geaenderte Zellen. global: null = unveraendert. Leer heisst leeren (Lohn:
+  // zurueck auf den globalen Wert bzw. die Vorgabe).
+  arbeitPlan(rz, eingabe, globalAlt){
+    const S = Model.ARBEIT_SPALTEN, fehler = [], leer = v => v == null || String(v).trim() === "";
+    const zahl = (v, lesen, name, ab) => { const n = lesen(v); if(Number.isNaN(n)) fehler.push(name + ": bitte eine Zahl " + ab + " eingeben."); return n; };
+    const stunden = zahl(eingabe.stunden, Model.stundenLesen, "Soll-Arbeitszeit", "ab 0");
+    let faktor = null;
+    if(stunden !== null){
+      if(leer(eingabe.faktor)) fehler.push("Bezugsfaktor: ohne ihn ist offen, für welche Charge die Soll-Arbeitszeit gilt.");
+      else faktor = zahl(eingabe.faktor, Model.positivLesen, "Bezugsfaktor", "grösser als 0");
+    }
+    const lohn = zahl(eingabe.lohn, Model.positivLesen, "Stundenlohn dieses Rezepts", "grösser als 0");
+    const global = zahl(eingabe.global, Model.positivLesen, "Stundenlohn für alle Rezepte", "grösser als 0");
+    if(fehler.length) return { fehler, zellen:[], global:null };
+    const zellen = [[S.stunden, stunden, rz.arbeitszeitSollH], [S.faktor, faktor, rz.arbeitszeitFaktor], [S.lohn, lohn, rz.stundenlohn]]
+      .filter(([, neu, alt]) => neu !== (alt == null ? null : alt)).map(([spalte, neu, alt]) => ({ spalte, neu, alt: alt == null ? null : alt }));
+    return { fehler, zellen, global: global !== (globalAlt == null ? null : globalAlt) ? { neu: global, alt: globalAlt == null ? null : globalAlt } : null };
+  },
+
   // Fehlerpfad (AP-0302 Schritt 2): ungültiges JSON in einer Zeile stoppt nicht
   // den ganzen Import — die Zeile landet in fehlerhaft[] statt in rezepte[].
   parseRezepte(aoa){
@@ -2441,7 +2475,9 @@ const Model = {
           iMise = i("Mise (JSON)"),
           // LIBAR-154 (FR-312, Entscheid O-15): Spalte "Ausbeute (JSON)" (Ausbeute-Kette). Fehlt sie
           // oder ist sie leer: keine Kette (ausbeuteLeer). Unlesbar: Rezept laedt, ausbeute null.
-          iAusbeute = i("Ausbeute (JSON)");
+          iAusbeute = i("Ausbeute (JSON)"),
+          // LIBAR-251 (FR-407, FR-408): optionale Spalten; fehlend, leer oder unbrauchbar -> null.
+          iArbeitH = i(Model.ARBEIT_SPALTEN.stunden), iArbeitF = i(Model.ARBEIT_SPALTEN.faktor), iLohn = i(Model.ARBEIT_SPALTEN.lohn);
     const rezepte = [], fehlerhaft = [];
     for(let r = 1; r < aoa.length; r++){
       const row = aoa[r];
@@ -2496,6 +2532,9 @@ const Model = {
           quelle: row[iQuelle] || null,
           verfahren: (iVerfahren > -1 && row[iVerfahren]) ? String(row[iVerfahren]).trim() || null : null,
           phasen, backprotokoll, protokoll, entwicklung,
+          arbeitszeitSollH: iArbeitH > -1 ? nanAlsNull(Model.stundenLesen(row[iArbeitH])) : null,
+          arbeitszeitFaktor: iArbeitF > -1 ? nanAlsNull(Model.positivLesen(row[iArbeitF])) : null,
+          stundenlohn: iLohn > -1 ? nanAlsNull(Model.positivLesen(row[iLohn])) : null,
           mise: iMise > -1 ? Model.parseMise(row[iMise]) : Model.miseLeer(),
           miseFehler: iMise > -1 && Model.parseMise(row[iMise]) === null ? "Mise (JSON) ist kein gültiges Objekt" : null,
           ausbeute: iAusbeute > -1 ? Model.parseAusbeute(row[iAusbeute]) : Model.ausbeuteLeer(),
@@ -3133,6 +3172,13 @@ const Calc = {
     return { roh, effektiv, proPortion: portionen ? effektiv/portionen : null, fehlend };
   },
 
+  // LIBAR-251 (FR-408): Rezept vor globalem Wert vor Vorgabe.
+  stundenlohn(rezept, global){
+    if(rezept.stundenlohn != null) return { wert: rezept.stundenlohn, quelle:"rezept" };
+    if(global != null) return { wert: global, quelle:"global" };
+    return { wert: CONFIG.stundenlohnVorgabe, quelle:"vorgabe" };
+  },
+
   naehrwerte(rezept, faktor){
     const g0 = {kcal:0, eiweiss:0, fett:0, kh:0}; const fehlend = [];
     let masseG = 0;
@@ -3680,7 +3726,12 @@ async function loadWorkbooks(){
   const geladeneAliase = aliasBlatt
     ? Model.parseAliase(XLSX.utils.sheet_to_json(aliasBlatt, { header: 1, raw: true, defval: null }))
     : {};
-  return { rohstoffe, rezepte, fehlerhaft, geladeneAliase, rezWb, rezSheetName, rohWb, rohSheetName, blattHinweise };
+  // LIBAR-251 (FR-408): globaler Stundenlohn; ohne Blatt gilt die Vorgabe.
+  const einstBlatt = rezWb.SheetNames.find(n => Model.normKey(n) === Model.normKey(Model.EINSTELLUNGEN.blatt)) || null;
+  const einstellungen = { ...Model.parseEinstellungen(einstBlatt
+    ? XLSX.utils.sheet_to_json(rezWb.Sheets[einstBlatt], { header: 1, raw: true, defval: null, blankrows: true }) : null), blatt: einstBlatt };
+  if(einstellungen.unlesbar) blattHinweise.push(`«${Model.EINSTELLUNGEN.lohn}» im Blatt «${einstBlatt}» ist keine Zahl grösser als 0. Es gilt die Vorgabe.`);
+  return { rohstoffe, rezepte, fehlerhaft, geladeneAliase, einstellungen, rezWb, rezSheetName, rohWb, rohSheetName, blattHinweise };
 }
 
 /* ---------- Bring: Einkaufsliste als Bring!-Importseite (LIBAR-58, M9) -----------------
@@ -3851,6 +3902,11 @@ const Import = {
           zahlPos(`${ep}.istG`, e.istG);
         });
       }
+      // LIBAR-251: alle drei optional.
+      if(rz.arbeitszeitH != null && (typeof rz.arbeitszeitH !== "number" || !isFinite(rz.arbeitszeitH) || rz.arbeitszeitH < 0))
+        err(`${p}.arbeitszeitH`, "keine Zahl ab 0");
+      if(rz.arbeitszeitFaktor != null) zahlPos(`${p}.arbeitszeitFaktor`, rz.arbeitszeitFaktor);
+      if(rz.stundenlohn != null) zahlPos(`${p}.stundenlohn`, rz.stundenlohn);
       fehler.push(...Import.entwicklungFehler(rz.entwicklung, `${p}.entwicklung`));
     });
 
@@ -3902,6 +3958,9 @@ const Import = {
       phasen: Import.sidsErgaenzen(Import.phasenExport(rz.phasen)),   // neues Rezept: Schritte bekommen gleich ihre sid
       backprotokoll: (rz.backprotokoll || []).map(e => ({ datum: e.datum, sollG: e.sollG, istG: e.istG, notizen: e.notizen || null })),
       entwicklung: rz.entwicklung || null,
+      arbeitszeitSollH: rz.arbeitszeitH != null ? rz.arbeitszeitH : null,
+      arbeitszeitFaktor: rz.arbeitszeitFaktor != null ? rz.arbeitszeitFaktor : null,
+      stundenlohn: rz.stundenlohn != null ? rz.stundenlohn : null,
       _raw: null
     };
   },
@@ -3962,7 +4021,11 @@ const Import = {
       sollgewichtG: rz.sollgewichtG, portionen: rz.portionen, einheit: rz.einheit,
       phasen: Import.phasenExport(rz.phasen),
       backprotokoll: (rz.backprotokoll || []).map(e => ({ datum: e.datum, sollG: e.sollG, istG: e.istG, notizen: e.notizen != null ? e.notizen : null })),
-      entwicklung: rz.entwicklung || null
+      entwicklung: rz.entwicklung || null,
+      // LIBAR-251 (FR-1206): nur wenn erfasst.
+      ...(rz.arbeitszeitSollH != null ? { arbeitszeitH: rz.arbeitszeitSollH } : {}),
+      ...(rz.arbeitszeitFaktor != null ? { arbeitszeitFaktor: rz.arbeitszeitFaktor } : {}),
+      ...(rz.stundenlohn != null ? { stundenlohn: rz.stundenlohn } : {})
     };
   },
   alsExportAlle(rezepte){
@@ -4030,7 +4093,16 @@ const Import = {
     // AP-0311: nur schreiben, wenn tatsaechlich etwas da ist — setz() selbst ist bereits ein
     // No-op, falls die Spalte in dieser Datei (noch) fehlt.
     setz("Entwicklung (JSON)", rz.entwicklung ? JSON.stringify(rz.entwicklung) : null);
+    setz(Model.ARBEIT_SPALTEN.stunden, rz.arbeitszeitSollH);
+    setz(Model.ARBEIT_SPALTEN.faktor, rz.arbeitszeitFaktor);
+    setz(Model.ARBEIT_SPALTEN.lohn, rz.stundenlohn);
     return row;
+  },
+  // LIBAR-251: Arbeitszeit-Spalten, die ein Import braucht und die der Datei noch fehlen.
+  fehlendeArbeitSpalten(header, rezepte){
+    const S = Model.ARBEIT_SPALTEN;
+    return [[S.stunden, "arbeitszeitSollH"], [S.faktor, "arbeitszeitFaktor"], [S.lohn, "stundenlohn"]]
+      .filter(([sp, feld]) => !header.includes(sp) && rezepte.some(rz => rz[feld] != null)).map(([sp]) => sp);
   },
 
   // Namenskonflikt, Weg B: als Version an ein bestehendes Rezept anhaengen statt ein neues
@@ -4641,6 +4713,10 @@ const Store = {
   // LIBAR-44: Formular "Batch definieren" ({ rezeptId, batchG, portionen, speichert }) —
   // sitzungslokal, nie in localStorage/Entwicklung (JSON); null = geschlossen.
   batchForm:null,
+  // LIBAR-251: globale Werte aus dem Blatt «Einstellungen» ({ stundenlohn, zeileExcel, blatt }) und
+  // Formular «Arbeitszeit und Stundenlohn» ({ rezeptId, stunden, faktor, lohn, global }), null = zu.
+  einstellungen:{ stundenlohn:null, zeileExcel:null, blatt:null },
+  arbeitForm:null,
   // AP-0308/§5.2 R8: localStorage fuer den Entwicklungsmodus-Entwurf nicht verfuegbar/voll —
   // einmalige Warnkachel IN DER SCHIENE (nicht global), Bereich arbeitet sitzungslokal weiter.
   entwFehler:false,
@@ -7001,6 +7077,25 @@ const View = {
         <button class="ghost" id="btnProtokollEintrag">Neuer Eintrag</button>
       </div>`;
 
+    // LIBAR-251 (FR-407, FR-408): Soll-Arbeitszeit und Stundenlohn, im Kosten-Block.
+    const af = Store.arbeitForm && Store.arbeitForm.rezeptId === rz.id ? Store.arbeitForm : null;
+    const afFeld = (id, etikett, wert, platzhalter) => `<label class="lb-protokoll lb-protokoll--feld"><span class="lbl">${esc(etikett)}</span>
+          <input id="${id}" type="text" inputmode="decimal" value="${esc(wert)}" placeholder="${esc(platzhalter)}"${af.speichert ? " disabled" : ""}></label>`;
+    const arbeitForm = af ? `
+      <div class="noprint lb-protokollform">
+        ${afFeld("afStunden", "Soll-Arbeitszeit je Charge (h)", af.stunden, "unbekannt")}
+        ${afFeld("afFaktor", "Gilt für Faktor", af.faktor, "z. B. 12")}
+        ${afFeld("afLohn", "Stundenlohn dieses Rezepts (CHF/h)", af.lohn, "wie alle Rezepte")}
+        ${afFeld("afGlobal", "Stundenlohn für alle Rezepte (CHF/h)", af.global, "Vorgabe " + CONFIG.stundenlohnVorgabe)}
+        <div class="actions noprint">
+          <button id="btnArbeitSpeichern"${af.speichert ? " disabled" : ""}>${af.speichert ? "Speichert …" : "Speichern"}</button>
+          <button class="ghost" id="btnArbeitAbbrechen"${af.speichert ? " disabled" : ""}>Abbrechen</button>
+        </div>
+      </div>` : `
+      <div class="actions noprint">
+        <button class="ghost" id="btnArbeit">Arbeitszeit und Stundenlohn</button>
+      </div>`;
+
     // AP-0304 (libarius-gestaltung), O-20/R-09: der Anstoss fuer das Entwicklungsmodus-Overlay
     // sitzt jetzt hier statt am vormaligen Reiter der rechten Schiene — Text/Titel tragen
     // dieselbe Kennzeichnung wie zuvor der Reiter (AP-0308/§6 O4: sichtbar auch bei zu-Overlay).
@@ -7089,7 +7184,8 @@ const View = {
           ${schwund==null ? '<div class="hint">Noch kein Protokolleintrag — Schwund als 0 % angenommen.</div>' : ""}
           <div class="hint">Gesamt = Rohstoffkosten ÷ (1 − Schwund)</div>
           ${preisalterHinweis}
-          ${rechercheButton}`)}
+          ${rechercheButton}
+          ${arbeitForm}`)}
 
         ${metaBlock("protokoll", "Verfahren & Protokoll",
           `${esc(rz.verfahren || "Verfahren offen")} · ${rz.protokoll.length} ${rz.protokoll.length === 1 ? "Eintrag" : "Einträge"}`, `
@@ -7196,6 +7292,12 @@ const View = {
     el("#btnExport").addEventListener("click", () => App.exportEinzeln());
     el("#btnEtikett").addEventListener("click", () => App.exportEtikett());
     el("#btnRecherche") && el("#btnRecherche").addEventListener("click", () => App.rechercheOeffnen());
+    if(af){
+      [["#afStunden","stunden"],["#afFaktor","faktor"],["#afLohn","lohn"],["#afGlobal","global"]]
+        .forEach(([sel, feld]) => el(sel).addEventListener("input", e => { af[feld] = e.target.value; }));
+      el("#btnArbeitSpeichern").addEventListener("click", () => App.arbeitFormSpeichern());
+      el("#btnArbeitAbbrechen").addEventListener("click", () => { Store.arbeitForm = null; View.rezept(); });
+    }else el("#btnArbeit").addEventListener("click", () => App.arbeitFormOeffnen());
     // AP-0307: Verfahrensprotokoll-Formular — je nach Zustand entweder Anstoss-Button oder
     // Kernfelder + Feldsatz des Verfahrens + Speichern.
     if(pe){
@@ -8060,6 +8162,30 @@ async function selfTest(){
     l154.ergUngueltig = await ausbeuteZelleSchreiben(l154.gwUngueltig, { ...basis, header:kopfMit, altWert:"",
       ausbeute:{ portionG:12, ebenen:[{anzahl:1},{anzahl:1},{anzahl:1},{anzahl:1}] } });
   }catch(e){ l154.fehler = e; }
+
+  // LIBAR-251: Schreibkern Soll-Arbeitszeit/Stundenlohn ueber gemockte Graph-Schicht.
+  const l251 = {};
+  try{
+    const mock = (eTag, wirft) => {
+      const log = [];
+      return { log, getItemMeta: async () => { log.push(["meta"]); return { eTag }; }, backup: async () => { log.push(["backup"]); },
+        ensureSheet: async (pfad, blatt, kopf) => { log.push(["blatt", blatt, kopf.join()]); return true; },
+        updateCell: async (pfad, blatt, addr, wert) => {
+          if(wirft && wirft.addr === addr && wirft.mal-- > 0){ log.push(["fehler", addr]); throw new Error("503"); }
+          log.push(["cell", blatt, addr, wert]); } };
+    };
+    const kopf = ["Rezept-ID","Name","Phasen (JSON)","Geändert"];
+    const kopfMit = [...kopf, "Arbeitszeit (h)", "Arbeitszeit Faktor", "Stundenlohn (CHF/h)"];
+    const basis = { rezeptePfad:"/T/Rezepte.xlsx", sheetName:"Rezepte", header:kopf, zeileExcel:4, aktuellerETag:"E1", global:null,
+      zellen:[{ spalte:"Arbeitszeit (h)", neu:5, alt:null }, { spalte:"Arbeitszeit Faktor", neu:12, alt:null }] };
+    l251.gwNeu = mock("E1");      l251.ergNeu = await arbeitSchreiben(l251.gwNeu, basis);
+    l251.gwMit = mock("E1");      l251.ergMit = await arbeitSchreiben(l251.gwMit, { ...basis, header:kopfMit, zellen:[{ spalte:"Stundenlohn (CHF/h)", neu:null, alt:35 }] });
+    l251.gwGlobal = mock("E1");   l251.ergGlobal = await arbeitSchreiben(l251.gwGlobal, { ...basis, zellen:[], global:{ blatt:"Einstellungen", blattFehlt:true, zeileExcel:2, zeileFehlt:true, neu:45, alt:null } });
+    l251.gwGlobal2 = mock("E1");  l251.ergGlobal2 = await arbeitSchreiben(l251.gwGlobal2, { ...basis, zellen:[], global:{ blatt:"Einstellungen", blattFehlt:false, zeileExcel:3, zeileFehlt:false, neu:50, alt:45 } });
+    l251.gwKonflikt = mock("E2"); l251.ergKonflikt = await arbeitSchreiben(l251.gwKonflikt, basis);
+    l251.gwOhne = mock("E1");     l251.ergOhne = await arbeitSchreiben(l251.gwOhne, { ...basis, aktuellerETag:null });
+    l251.gwRollback = mock("E1", { addr:"F4", mal:1 }); l251.ergRollback = await arbeitSchreiben(l251.gwRollback, basis);
+  }catch(e){ l251.fehler = e; }
 
   // LIBAR-151: zwei Geraete ueber EINER gemockten Arbeitsmappe (AOA + eTag, jede Zelle zaehlt
   // den eTag hoch). laden() = Reload eines Geraets: parseRezepte auf einer Kopie + aktueller eTag.
@@ -10605,6 +10731,69 @@ async function selfTest(){
             && ["-1","5h","viel"].every(v => Number.isNaN(Model.stundenLesen(v))))
       ];
     })(),
+    // LIBAR-251 (FR-407, FR-408): Soll-Arbeitszeit und Stundenlohn, Ablage und Rueckfall.
+    ...(() => {
+      const fall = (name, fn) => { try{ return [name, !l251.fehler && fn() === true]; }catch(e){ return [name, false]; } };
+      const fallOhne = (name, fn) => { try{ return [name, fn() === true]; }catch(e){ return [name, false]; } };
+      const lesen = (kopf, zeile) => Model.parseRezepte([["Rezept-ID","Name","Phasen (JSON)", ...kopf], ["R1","X","[]", ...zeile]]).rezepte[0];
+      const K = ["Arbeitszeit (h)","Arbeitszeit Faktor","Stundenlohn (CHF/h)"];
+      const zellen = gw => gw.log.filter(x => x[0] === "cell").map(x => x.slice(1).join("|")).join(";");
+      const phasen = [{ name:"T", zutaten:[{ name:"Mehl", prozent:1, einheit:"g" }], schritte:[{ nr:1, text:"Los" }] }];
+      const voll = { name:"P", kategorie:"Backen", basisName:"Mehl", basisMengeG:100, sollgewichtG:200, portionen:30, einheit:"Stk", phasen };
+      return [
+        fallOhne("LIBAR251-1 Datei ohne Blatt und Spalten laedt; Lohn faellt auf die Vorgabe 40 zurueck",
+          () => { const rz = lesen([], []), l = Calc.stundenlohn(rz, Model.parseEinstellungen(null).stundenlohn);
+            return rz.arbeitszeitSollH === null && rz.arbeitszeitFaktor === null && rz.stundenlohn === null && l.wert === 40 && l.quelle === "vorgabe"; }),
+        fallOhne("LIBAR251-2 Vorrang: Rezept 35 vor global 45 vor Vorgabe 40",
+          () => { const mit = lesen(K, [5, 12, 35]), ohne = lesen(K, [null, "", null]);
+            return mit.arbeitszeitSollH === 5 && mit.arbeitszeitFaktor === 12
+              && Calc.stundenlohn(mit, 45).wert === 35 && Calc.stundenlohn(mit, 45).quelle === "rezept"
+              && Calc.stundenlohn(ohne, 45).wert === 45 && Calc.stundenlohn(ohne, 45).quelle === "global"; }),
+        fallOhne("LIBAR251-3 Blatt «Einstellungen»: Zeile nach Name gesucht (auch hinter fremden Zeilen); Text oder 0 -> kein Wert, als unlesbar gemeldet",
+          () => { const a = Model.parseEinstellungen([["Einstellung","Wert"],["Anderes","x"],["Stundenlohn (CHF/h)",45]]);
+            const b = Model.parseEinstellungen([["Einstellung","Wert"],["Stundenlohn (CHF/h)","viel"]]);
+            return a.stundenlohn === 45 && a.zeileExcel === 3 && a.unlesbar === false && b.stundenlohn === null && b.unlesbar === true
+              && Model.parseEinstellungen([["Einstellung","Wert"],["Stundenlohn (CHF/h)",0]]).stundenlohn === null
+              && Model.parseEinstellungen([["Einstellung","Wert"]]).zeileExcel === null; }),
+        fallOhne("LIBAR251-4 unbrauchbare Zellen (Text, negativ, Faktor 0) gelten als leer, das Rezept laedt",
+          () => { const rz = lesen(K, ["viel", 0, -5]); return rz.arbeitszeitSollH === null && rz.arbeitszeitFaktor === null && rz.stundenlohn === null; }),
+        fallOhne("LIBAR251-5 Eingabe pruefen: nur Geaendertes wird Zelle; Stunden ohne Faktor, Lohn 0 und Text -> Fehler; Stunden leeren leert den Faktor",
+          () => { const leer = lesen(K, [null, null, null]), mit = lesen(K, [5, 12, 35]);
+            const e = (stunden, faktor, lohn, global) => ({ stunden, faktor, lohn, global });
+            const p1 = Model.arbeitPlan(leer, e("5", "12", "", ""), null), p2 = Model.arbeitPlan(mit, e("5", "12", "35", "45"), 45);
+            const p3 = Model.arbeitPlan(mit, e("", "12", "", "50"), 45);
+            return p1.fehler.length === 0 && p1.zellen.map(z => z.spalte + "=" + z.neu).join() === "Arbeitszeit (h)=5,Arbeitszeit Faktor=12" && p1.global === null
+              && p2.zellen.length === 0 && p2.global === null
+              && p3.zellen.length === 3 && p3.zellen.every(z => z.neu === null) && p3.global.neu === 50
+              && [e("5","","",""), e("5","0","",""), e("","","0",""), e("5h","1","",""), e("","","","viel")].every(x => Model.arbeitPlan(leer, x, null).fehler.length === 1); }),
+        fall("LIBAR251-6 Schreiben ohne Spalten: eTag, Backup, dann Kopfzellen und Werte hinter dem genutzten Bereich",
+          () => l251.ergNeu.ergebnis === "ok" && l251.gwNeu.log[0][0] === "meta" && l251.gwNeu.log[1][0] === "backup"
+            && zellen(l251.gwNeu).startsWith("Rezepte|E1|Arbeitszeit (h);Rezepte|E4|5;Rezepte|F1|Arbeitszeit Faktor;Rezepte|F4|12;Rezepte|D4|")
+            && l251.ergNeu.neueSpalten.join() === "Arbeitszeit (h),Arbeitszeit Faktor"),
+        fall("LIBAR251-7 Spalten vorhanden: keine Kopfzelle, Leeren schreibt eine leere Zelle",
+          () => l251.ergMit.ergebnis === "ok" && l251.ergMit.neueSpalten.length === 0 && zellen(l251.gwMit).startsWith("Rezepte|G4|;Rezepte|D4|")),
+        fall("LIBAR251-8 globaler Lohn: Backup vor dem Anlegen des Blatts, danach nur noch die Wertzelle",
+          () => l251.ergGlobal.ergebnis === "ok" && l251.gwGlobal.log.map(x => x[0]).slice(0, 3).join() === "meta,backup,blatt"
+            && zellen(l251.gwGlobal) === "Einstellungen|A2|Stundenlohn (CHF/h);Einstellungen|B2|45"
+            && zellen(l251.gwGlobal2) === "Einstellungen|B3|50" && !l251.gwGlobal2.log.some(x => x[0] === "blatt")),
+        fall("LIBAR251-9 fremder oder fehlender eTag: Konflikt, kein Backup, keine Zelle; Schreibfehler: alles zurueckgesetzt",
+          () => l251.ergKonflikt.ergebnis === "konflikt" && l251.ergOhne.ergebnis === "konflikt"
+            && [l251.gwKonflikt, l251.gwOhne].every(g => !g.log.some(x => x[0] !== "meta"))
+            && l251.ergRollback.ergebnis === "fehler" && l251.ergRollback.zurueckgerollt === true
+            && zellen(l251.gwRollback).endsWith("Rezepte|F4|;Rezepte|F1|;Rezepte|E4|;Rezepte|E1|")),
+        fallOhne("LIBAR251-10 Export (FR-1206) enthaelt Soll-Stunden, Faktor und Lohn; Rundlauf gleich; ohne Werte bleibt die Datei wie bisher",
+          () => { const intern = Import.zuIntern({ ...voll, arbeitszeitH:5, arbeitszeitFaktor:12, stundenlohn:35 });
+            const x = Import.alsExport(intern), kopf = ["Name", ...K], alt = Import.alsExport(Import.zuIntern(voll));
+            return x.arbeitszeitH === 5 && x.arbeitszeitFaktor === 12 && x.stundenlohn === 35
+              && JSON.stringify(Import.alsExport(Import.zuIntern(JSON.parse(JSON.stringify(x))))) === JSON.stringify(x)
+              && Import.rezeptZeile(kopf, intern).join() === "P,5,12,35"
+              && !("arbeitszeitH" in alt) && !("arbeitszeitFaktor" in alt) && !("stundenlohn" in alt); }),
+        fallOhne("LIBAR251-11 Import prueft die Felder: Faktor 0, negative Stunden, Lohn 0 und Text werden abgewiesen",
+          () => { const pr = x => Import.pruefen({ format:"rezept/1", rezepte:[{ ...voll, ...x }] });
+            return pr({ arbeitszeitH:5, arbeitszeitFaktor:12, stundenlohn:35 }).ok && pr({}).ok && pr({ arbeitszeitH:null }).ok
+              && [{ arbeitszeitH:5, arbeitszeitFaktor:0 }, { arbeitszeitH:-1, arbeitszeitFaktor:1 }, { stundenlohn:0 }, { stundenlohn:"40" }].every(x => pr(x).fehler.length === 1); })
+      ];
+    })(),
     // LIBAR-183/REQ-210, 231, 301: Zutatenverzeichnis und etikett/1.
     ...(() => {
       const z = (name, prozent) => ({ name, nameKey: name.toLowerCase(), prozent, einheit:"g" });
@@ -10969,6 +11158,50 @@ async function zellenSchreiben(gateway, ziele){
   }
   return { ok:true, geschrieben };
 }
+// LIBAR-251 (FR-407, FR-408): Soll-Arbeitszeit und Lohn eines Rezepts und der globale Lohn in einem Zug:
+// eTag -> ein Backup -> fehlende Kopfzellen hinter dem genutzten Bereich, Werte, globaler Lohn ->
+// ganz oder gar nicht (zellenSchreiben). Fehlt das Blatt «Einstellungen», wird es nach dem Backup
+// angelegt; bei einem spaeteren Fehler bleibt es leer stehen. zellen/global siehe Model.arbeitPlan.
+async function arbeitSchreiben(gateway, { rezeptePfad, sheetName, header, zeileExcel, aktuellerETag, zellen, global }){
+  const fehler = (stufe, meldung, zurueckgerollt = true) => ({ ergebnis:"fehler", stufe, meldung, zurueckgerollt });
+  if(zellen.length && (!Array.isArray(header) || !(zeileExcel >= 2))) return fehler("plan", "Zeile oder Kopfzeile fehlt");
+  let meta;
+  try{ meta = await gateway.getItemMeta(rezeptePfad); }
+  catch(e){ return fehler("eTag", e.message); }
+  if(!aktuellerETag || meta.eTag !== aktuellerETag) return { ergebnis:"konflikt" };
+
+  const ziele = [], neueSpalten = [], ziel = (sheet, addr, neu, alt) => ziele.push({ pfad: rezeptePfad, sheet, addr, neu: neu == null ? "" : neu, alt });
+  zellen.forEach(z => {
+    let c = header.indexOf(z.spalte);
+    if(c === -1){
+      c = header.length + neueSpalten.length;
+      neueSpalten.push(z.spalte);
+      ziel(sheetName, XLSX.utils.encode_col(c) + "1", z.spalte, null);
+    }
+    ziel(sheetName, XLSX.utils.encode_col(c) + zeileExcel, z.neu, z.alt);
+  });
+  if(global){
+    if(global.zeileFehlt) ziel(global.blatt, "A" + global.zeileExcel, Model.EINSTELLUNGEN.lohn, null);
+    ziel(global.blatt, "B" + global.zeileExcel, global.neu, global.alt);
+  }
+  try{
+    await gateway.backup(rezeptePfad);
+    if(global && global.blattFehlt) await gateway.ensureSheet(rezeptePfad, global.blatt, Model.EINSTELLUNGEN.kopf);
+  }catch(e){ return fehler("backup", e.message); }
+  const erg = await zellenSchreiben(gateway, ziele);
+  if(!erg.ok) return fehler("zellen", erg.meldung, erg.zurueckgerollt);
+
+  // «Geändert» ist eine Komfortspalte: ein Fehlschlag dort ist nicht fatal.
+  const addr = zellen.length ? Model.zelladresse(header, "Geändert", zeileExcel) : null;
+  if(addr){
+    const heute = heutigesDatumLokal();
+    try{ await gateway.updateCell(rezeptePfad, sheetName, addr, heute); ziele.push({ sheet: sheetName, addr, neu: heute }); }
+    catch(e){ /* Datum bleibt stehen */ }
+  }
+  let neuerETag = null;
+  try{ neuerETag = (await gateway.getItemMeta(rezeptePfad)).eTag; }catch(e){ neuerETag = null; }
+  return { ergebnis:"ok", geschrieben: ziele, neueSpalten, neuerETag };
+}
 function workbookZellwert(workbook, sheetName, addr){
   const sheet = workbook && workbook.Sheets[sheetName];
   const zelle = sheet && sheet[addr];
@@ -10996,6 +11229,7 @@ async function importSchreiben(gateway, {
 }){
   const mitRezepten = neueRezepte.length > 0 || versionRezepte.length > 0, mitAliasen = neueAliase.length > 0;
   const aliasKopf = ["Variante","Zielname","Gelernt am"];
+  let neueSpalten = [];
   const ziele = [], planFehler = (meldung) => ({ ergebnis:"fehler", stufe:"plan", meldung, zurueckgerollt:true });
 
   if(mitRezepten){
@@ -11005,6 +11239,11 @@ async function importSchreiben(gateway, {
     if(fehlt.length) return planFehler("Blatt «" + rezSheetName + "» ist kein Rezepteblatt (es fehlt " + fehlt.join(", ") + ")");
     if(neueRezepte.some(rz => rz.entwicklung) && !header.includes("Entwicklung (JSON)"))
       return planFehler("Spalte «Entwicklung (JSON)» fehlt, die Versionen gingen verloren");
+    neueSpalten = Import.fehlendeArbeitSpalten(header, neueRezepte);
+    neueSpalten.forEach(sp => {
+      ziele.push({ pfad: rezeptePfad, sheet: rezSheetName, addr: XLSX.utils.encode_col(header.length) + "1", neu: sp, alt: null, wer: "Spalte «" + sp + "»" });
+      header.push(sp);
+    });
     let zeileExcel = naechsteFreieZeile(sheet);
     for(const rz of neueRezepte){
       Import.rezeptZeile(header, rz).forEach((wert, c) => {
@@ -11058,7 +11297,7 @@ async function importSchreiben(gateway, {
   ziele.forEach(z => workbookZelleNachfuehren(z.sheet === "Aliase" ? rohWorkbook : rezWorkbook, z.sheet, z.addr, z.neu));
 
   const eTagNeu = async (pfad) => { try{ return (await gateway.getItemMeta(pfad)).eTag; }catch(e){ return null; } };
-  return { ergebnis:"ok",
+  return { ergebnis:"ok", neueSpalten,
     neuerRezepteETag: mitRezepten ? await eTagNeu(rezeptePfad) : aktuellerRezepteETag,
     neuerRohstoffeETag: mitAliasen ? await eTagNeu(rohstoffePfad) : aktuellerRohstoffeETag };
 }
@@ -11220,7 +11459,7 @@ const App = {
     el("#btnKonto").textContent = "Abmelden (" + name + ")";
     el("#btnKonto").onclick = () => { App.kontomenuSchliessen(); Data.logout(); };
     try{
-      const { rohstoffe, rezepte, fehlerhaft, geladeneAliase, rezWb, rezSheetName, rohWb, rohSheetName, blattHinweise } = await loadWorkbooks();
+      const { rohstoffe, rezepte, fehlerhaft, geladeneAliase, einstellungen, rezWb, rezSheetName, rohWb, rohSheetName, blattHinweise } = await loadWorkbooks();
       // Aliase aus dem Blatt «Aliase» (AP-0315) ueberschreiben etwaige veraltete
       // localStorage-Eintraege — sie sind geraeteuebergreifend die aktuellere Quelle.
       CONFIG.aliase = Object.assign({}, CONFIG.aliase, geladeneAliase);
@@ -11234,6 +11473,7 @@ const App = {
       Store.rezepteFehlerhaft = [...fehlerhaft, ...aufgeloest.fehlerhaft];
       Store.rezepteWorkbook = rezWb; Store.rezepteSheetName = rezSheetName;
       Store.rohstoffeWorkbook = rohWb; Store.rohstoffeSheetName = rohSheetName;
+      Store.einstellungen = einstellungen;
       // AP-0305: Basis-eTag fuer die Konflikterkennung vor dem naechsten Schreiben.
       // Schlaegt der Metadaten-Abruf fehl, bleibt die Pruefung beim Speichern einfach aus
       // (kein falscher Konflikt-Alarm) statt den Ladevorgang selbst scheitern zu lassen.
@@ -11261,7 +11501,7 @@ const App = {
         View.rezept(); View.tabs(); View.sprungblock();
         App.offeneSpeichern();
       }else{
-        Store.offene = []; Store.aktivIdx = -1; Store.batchForm = null;
+        Store.offene = []; Store.aktivIdx = -1; Store.batchForm = null; Store.arbeitForm = null;
         View.liste();
         App.offeneWiederherstellen();
       }
@@ -11912,6 +12152,76 @@ const App = {
   // Aufrufer (Formular LIBAR-44) uebergibt { batchFertigG } und/oder { portionen }. Liefert true
   // bei Erfolg. Store wird erst NACH erfolgreichem Schreiben nachgefuehrt; Konflikt -> dieselbe
   // Konfliktmeldung wie beim Protokoll, Bestand neu laden. Schwund bleibt unberuehrt.
+  // Im Blatt neu angelegte Spalten in die gemerkte Kopfzeile aller Rezepte uebernehmen, sonst legte
+  // der naechste Schreibvorgang seine Spalte an dieselbe Stelle.
+  kopfzeileErgaenzen(spalten){
+    new Set(Store.rezepte.filter(r => r._raw).map(r => r._raw.spalten))
+      .forEach(kopf => (spalten || []).forEach(sp => { if(!kopf.includes(sp)) kopf.push(sp); }));
+  },
+
+  // LIBAR-251 (FR-407, FR-408): Formular «Arbeitszeit und Stundenlohn» im Kosten-Block.
+  arbeitFormOeffnen(){
+    const rz = Store.aktuellesRezept;
+    if(!rz) return;
+    const t = v => v == null ? "" : String(v);
+    Store.arbeitForm = { rezeptId: rz.id, stunden: t(rz.arbeitszeitSollH),
+      faktor: t(rz.arbeitszeitFaktor != null ? rz.arbeitszeitFaktor : Math.round(Store.faktor * 100) / 100),
+      lohn: t(rz.stundenlohn), global: t(Store.einstellungen.stundenlohn), speichert:false };
+    View.rezept();
+    el("#afStunden") && el("#afStunden").focus();
+  },
+  async arbeitFormSpeichern(){
+    const rz = Store.aktuellesRezept, form = Store.arbeitForm;
+    if(!rz || !form || form.rezeptId !== rz.id || form.speichert) return;
+    const plan = Model.arbeitPlan(rz, form, Store.einstellungen.stundenlohn);
+    if(plan.fehler.length){ View.meldung(plan.fehler.join(" ") + " Nichts gespeichert.", "err", "Eingabe prüfen"); return; }
+    if(!plan.zellen.length && !plan.global){ Store.arbeitForm = null; View.rezept(); return; }
+    form.speichert = true;
+    View.rezept();
+    let ok = false;
+    try{ ok = await App.arbeitSpeichern(rz, plan); }
+    catch(e){ View.meldung("Speichern fehlgeschlagen: " + e.message, "err", "Fehler beim Speichern"); }
+    form.speichert = false;
+    if(ok && Store.arbeitForm === form) Store.arbeitForm = null;
+    if(Store.aktuellesRezept) View.rezept();
+  },
+  async arbeitSpeichern(rz, plan){
+    if(!(Store.rezepteWorkbook && Data.verfuegbar() && msalApp && msalApp.getActiveAccount())){
+      View.meldung("Keine OneDrive-Verbindung — Arbeitszeit und Stundenlohn nicht gespeichert.", "warn", "Nicht gespeichert"); return false; }
+    const neuLaden = async (text, titel) => {
+      View.meldung(text, "warn", titel);
+      await App.datenLaden(msalApp.getActiveAccount());
+      App.rezeptOeffnen(rz.id);
+      return false;
+    };
+    if(!rz._raw || !Store.rezepteETag) return neuLaden("Der Stand von Rezepte.xlsx konnte zuletzt nicht bestätigt werden — der Bestand wird neu geladen. "
+      + "Bitte danach erneut speichern.", "Stand wird geprüft");
+    const header = rz._raw.spalten, E = Store.einstellungen, wb = Store.rezepteWorkbook, blatt = E.blatt || Model.EINSTELLUNGEN.blatt;
+    // Rohwert der Zelle statt des gelesenen Werts: ein Rollback stellt auch Unlesbares wieder her.
+    const zellen = plan.zellen.map(z => { const i = header.indexOf(z.spalte); return { ...z, alt: i > -1 ? rz._raw.werte[i] : null }; });
+    const zeileFehlt = E.zeileExcel == null, zeile = zeileFehlt ? (E.blatt ? naechsteFreieZeile(wb.Sheets[E.blatt]) : 2) : E.zeileExcel;
+    const global = plan.global && { neu: plan.global.neu, alt: workbookZellwert(wb, blatt, "B" + zeile), blatt, blattFehlt: !E.blatt, zeileExcel: zeile, zeileFehlt };
+    const erg = await arbeitSchreiben(Data, { rezeptePfad: CONFIG.rezeptePfad, sheetName: Store.rezepteSheetName,
+      header, zeileExcel: rz._raw.zeile + 1, aktuellerETag: Store.rezepteETag, zellen, global });
+    if(erg.ergebnis === "konflikt") return neuLaden("Rezepte.xlsx wurde zwischenzeitlich extern geändert — Bestand wird neu geladen. "
+      + "Das Formular bleibt offen, bitte erneut speichern.", "Konflikt erkannt");
+    if(erg.ergebnis !== "ok"){
+      View.meldung("Nicht gespeichert: " + erg.meldung + (erg.zurueckgerollt ? " — in Rezepte.xlsx ist nichts davon stehen geblieben."
+        : " — das Zurücksetzen ist nicht vollständig gelungen, bitte Rezepte.xlsx prüfen. Die Sicherung liegt im Backup-Ordner."), "err", "Fehler beim Speichern");
+      Store.rezepteETag = null;   // eigene Teilschreibvorgaenge haben den Stand veraendert -> vor dem naechsten Mal neu laden
+      return false;
+    }
+    if(global && global.blattFehlt) XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([Model.EINSTELLUNGEN.kopf]), blatt);
+    erg.geschrieben.forEach(g => workbookZelleNachfuehren(wb, g.sheet, g.addr, g.neu));
+    App.kopfzeileErgaenzen(erg.neueSpalten);
+    const feld = { [Model.ARBEIT_SPALTEN.stunden]:"arbeitszeitSollH", [Model.ARBEIT_SPALTEN.faktor]:"arbeitszeitFaktor", [Model.ARBEIT_SPALTEN.lohn]:"stundenlohn" };
+    zellen.forEach(z => { rz[feld[z.spalte]] = z.neu; rz._raw.werte[header.indexOf(z.spalte)] = z.neu; });
+    if(global) Store.einstellungen = { stundenlohn: global.neu, zeileExcel: zeile, unlesbar:false, blatt };
+    Store.rezepteETag = erg.neuerETag;
+    View.meldung("Arbeitszeit und Stundenlohn gespeichert, Backup in " + (CONFIG.backupOrdner || "/Backups") + " angelegt.", "ok", "Gespeichert");
+    return true;
+  },
+
   // LIBAR-155 (FR-312, A9): Ausbeute-Kette ueber ausbeuteZelleSchreiben (LIBAR-154: Backup, eTag,
   // Spalte beim ersten Schreiben, Rollback). Konflikt -> Bestand neu laden, Formular bleibt mit
   // den Eingaben offen (Store.batchForm wird nur bei Erfolg geleert). -> true bei Erfolg.
@@ -13159,6 +13469,7 @@ const App = {
     }catch(e){ ergebnis = { ergebnis:"fehler", stufe:"unerwartet", meldung: e.message, zurueckgerollt:false, offen:[] }; }
 
     if(ergebnis.ergebnis === "ok"){
+      App.kopfzeileErgaenzen(ergebnis.neueSpalten);
       inSitzungUebernehmen();
       Store.rezepteETag = ergebnis.neuerRezepteETag;
       Store.rohstoffeETag = ergebnis.neuerRohstoffeETag;   // AP-0301/M15

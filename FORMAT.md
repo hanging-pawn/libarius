@@ -65,6 +65,7 @@ AP-0315. Format für Import und Export von Rezepten — identisch mit dem intern
 | `phasen` | Array\<Phase\> | ja | mindestens 1 Eintrag |
 | `backprotokoll` | Array\<Backeintrag\> | nein | Default `[]` |
 | `entwicklung` | Entwicklung \| null | nein | Default `null` — Struktur siehe unten. Beim Import wird die Grundform geprüft (Objekt, `versionen` als Array, je Version ein eindeutiges `v` und `phasen` als Array); sonst unverändert durchgereicht (Export → Import ist verlustfrei) |
+| `arbeitszeitH`, `arbeitszeitFaktor`, `stundenlohn` | number | nein | Soll-Arbeitszeit je Charge mit Bezugsfaktor, Lohn dieses Rezepts; siehe «Arbeitszeit und Stundenlohn» |
 | `bilder` | Array\<Bild\> | nein | **angekündigt** (O-24, EB-2), noch nicht ausgewertet: Bilder zum Rezept. Metadaten führt das Blatt «Bilder» in `Rezepte.xlsx`. Eine Datei ohne das Feld bleibt gültig, ein vorhandenes Feld wird beim Import heute übergangen |
 
 ### Phase
@@ -267,6 +268,25 @@ Kernfeld jedes Protokolleintrags, unabhängig vom Verfahren: Ist-Arbeitszeit der
 Dezimalstunden (≥ 0), z. B. `{ "datum": "2026-11-24", "sollG": 2400, "istG": 2400, "arbeitszeitH": 5 }`.
 Ohne Angabe fehlt der Schlüssel und die Arbeitszeit gilt als unbekannt; die App schreibt nie `0` als
 Platzhalter. «Backprotokoll (JSON)» kennt das Feld nicht und bleibt unverändert.
+
+### Soll-Arbeitszeit und Stundenlohn (LIBAR-251, FR-407, FR-408)
+
+Drei optionale Spalten in `Rezepte.xlsx`, je Rezeptzeile. Fehlt eine Spalte oder ist die Zelle leer
+oder unbrauchbar, gilt der Wert als unbekannt; das Rezept lädt trotzdem.
+
+| Spalte | Austauschfeld | Typ | Bedeutung |
+|---|---|---|---|
+| `Arbeitszeit (h)` | `arbeitszeitH` | Zahl ≥ 0 | Soll-Arbeitszeit einer Charge in Dezimalstunden. Wird nicht mit dem Faktor skaliert |
+| `Arbeitszeit Faktor` | `arbeitszeitFaktor` | Zahl > 0 | Faktor (Vielfaches des Grundrezepts), für den die Soll-Arbeitszeit gilt |
+| `Stundenlohn (CHF/h)` | `stundenlohn` | Zahl > 0 | Lohn nur für dieses Rezept; leer = globaler Wert |
+
+Der globale Stundenlohn steht im Blatt **«Einstellungen»** von `Rezepte.xlsx` (Spalten `Einstellung`,
+`Wert`) in der Zeile `Stundenlohn (CHF/h)`. Fehlt Blatt, Zeile oder Wert, gilt die Vorgabe 40.
+Fehlende Spalten und das Blatt legt die App beim ersten Speichern an, nach der Sicherung der Datei.
+Vorrang: Rezept, dann globaler Wert, dann Vorgabe.
+
+Der Export schreibt die drei Felder nur, wenn sie erfasst sind. Der globale Lohn gehört zur
+Datenbank, nicht zum Rezept, und wird nicht exportiert.
 
 ## Export
 
