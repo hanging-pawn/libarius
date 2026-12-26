@@ -3591,8 +3591,8 @@ const Service = {
 };
 
 // Lädt beide Arbeitsmappen parallel und parst sie ins interne Modell (Model.parse…).
-// Haelt die Workbook-Objekte selbst im Rueckgabewert (Store.*Workbook, AP-0315): Import.anhaengen()
-// und Import.aliasAnhaengen() mutieren gezielt Zellen/Zeilen desselben Objekts weiter, statt es aus
+// Haelt die Workbook-Objekte selbst im Rueckgabewert (Store.*Workbook, AP-0315):
+// workbookZelleNachfuehren() mutiert gezielt Zellen/Zeilen desselben Objekts weiter, statt es aus
 // den geparsten Daten neu zusammenzubauen — damit bleiben unbekannte Spalten/Blätter erhalten (§3.2).
 // AP-0302 (libarius-codefix)/M11: Blatt nach Namen statt blind das erste. Rueckfall auf das erste
 // Blatt mit den Pflichtspalten (mit Hinweis); traegt keines sie, ist es die falsche Datei -> Fehler,
@@ -3958,27 +3958,6 @@ const Import = {
     // No-op, falls die Spalte in dieser Datei (noch) fehlt.
     setz("Entwicklung (JSON)", rz.entwicklung ? JSON.stringify(rz.entwicklung) : null);
     return row;
-  },
-
-  // Neues Rezept: Zeile ans Ende des Blatts anhaengen (kein neu geschriebenes Blatt — bestehende
-  // Zeilen/Formatierung bleiben unangetastet ausser der einen neuen Zeile).
-  anhaengen(workbook, sheetName, rz){
-    const sheet = workbook.Sheets[sheetName];
-    const header = (XLSX.utils.sheet_to_json(sheet, { header:1, raw:true, defval:null })[0]) || [];
-    XLSX.utils.sheet_add_aoa(sheet, [Import.rezeptZeile(header, rz)], { origin: -1 });
-    return workbook;
-  },
-
-  // Alias-Blatt (Schritt 4): eigenes Blatt "Aliase" in Rohstoffe.xlsx, nicht localStorage — muss
-  // geraeteuebergreifend wirken. Legt das Blatt beim allerersten gelernten Alias an.
-  aliasAnhaengen(workbook, variante, ziel, datum){
-    let sheet = workbook.Sheets["Aliase"];
-    if(!sheet){
-      sheet = XLSX.utils.aoa_to_sheet([["Variante","Zielname","Gelernt am"]]);
-      XLSX.utils.book_append_sheet(workbook, sheet, "Aliase");
-    }
-    XLSX.utils.sheet_add_aoa(sheet, [[variante, ziel, datum]], { origin: -1 });
-    return workbook;
   },
 
   // Namenskonflikt, Weg B: als Version an ein bestehendes Rezept anhaengen statt ein neues
@@ -4564,6 +4543,9 @@ const Store = {
   // alle Schreibstellen im Code unveraendert; nur App.rezeptOeffnen/App.schliessen (jetzt
   // "Tab oeffnen/wechseln/schliessen") greifen direkt auf Store.offene zu.
   offene:[], aktivIdx:-1,
+  // AP-0306 (libarius-codefix)/H13: Datenbank (Konto + Pfad) des geladenen Bestands. Nur wenn sie beim
+  // Neuladen gleich bleibt, bedeutet dieselbe rezeptId dasselbe Rezept (null = Beispieldaten).
+  bestandQuelle:null,
   suchtext:"",
   // AP-0302: Workbook-Objekte des zuletzt geladenen Bestands, fuer AP-0315-Uebernahme
   // (null bei Beispieldaten — Import bleibt dann im Speicher dieser Sitzung).
@@ -4650,6 +4632,29 @@ Object.defineProperty(Store, "aktuellesRezept", {
     return t ? (Store.rezepte.find(r => r.id === t.rezeptId) || null) : null;
   }
 });
+
+// AP-0306 (libarius-codefix)/H13: offene Tabs nach einem Neuladen DERSELBEN Datenbank an den neuen
+// Bestand binden (ueber die ID) — Skalierung, Editor und Protokollformular bleiben stehen. Reine
+// Funktion auf den Tab-Objekten. Hat sich ein Rezept extern geaendert, darf der alte Arbeitsstand den
+// neuen nicht still ueberschreiben: ein offener Editor geht in den Konfliktdialog, der Entwicklungs-
+// zustand wird neu aufgebaut (ein lokaler Entwurf liegt weiterhin im localStorage).
+function offeneNeuBinden(offene, aktivIdx, alteRezepte, neueRezepte){
+  const phasenText = rz => JSON.stringify(Import.phasenExport(rz.phasen));
+  const aktiv = offene[aktivIdx], geschlossen = [], editorKonflikt = [];
+  const bleibt = offene.filter(t => {
+    const alt = alteRezepte.find(r => r.id === t.rezeptId), neu = neueRezepte.find(r => r.id === t.rezeptId);
+    if(!neu){ geschlossen.push(alt ? alt.name : t.rezeptId); return false; }
+    if(t.zutatenEditor && !(alt && phasenText(alt) === phasenText(neu))){
+      t.zutatenEditor.vorschauBestaetigt = false;
+      t.zutatenEditor.konflikt = { fremdeAnsicht:false };
+      editorKonflikt.push(neu.name);
+    }
+    if(t.entw && !(alt && JSON.stringify(alt.entwicklung) === JSON.stringify(neu.entwicklung))) t.entw = null;
+    return true;
+  });
+  const i = bleibt.indexOf(aktiv);
+  return { offene: bleibt, aktivIdx: i > -1 ? i : Math.min(Math.max(aktivIdx, 0), bleibt.length - 1), geschlossen, editorKonflikt };
+}
 
 /* ---------- Korrekturen: Kochkorrekturen je Rezept (B4, AP-0201 §3) --------------
    Eine Korrektur ist NIE ein Schreibpfad nach Rezepte.xlsx — nur die ausdrueckliche
@@ -7315,7 +7320,7 @@ const View = {
             </div>`;
           }).join("")}
           <div class="actions" style="margin-top:.8rem">
-            <button id="importUebernehmen">Übernehmen</button>
+            <button id="importUebernehmen"${st.laeuft ? " disabled" : ""}>Übernehmen</button>
             <button id="importAbbrechen2" class="ghost">Abbrechen</button>
           </div>
         </div>
@@ -7354,7 +7359,10 @@ const View = {
     el("#importAbbrechen") && el("#importAbbrechen").addEventListener("click", () => App.importSchliessen());
     el("#importAbbrechen2") && el("#importAbbrechen2").addEventListener("click", () => App.importSchliessen());
     el("#btnImportSchliessen") && el("#btnImportSchliessen").addEventListener("click", () => App.importSchliessen());
-    el("#importUebernehmen") && el("#importUebernehmen").addEventListener("click", () => App.importUebernehmen());
+    el("#importUebernehmen") && el("#importUebernehmen").addEventListener("click", (e) => {
+      const btn = e.currentTarget; btn.disabled = true;   // AP-0306 (libarius-codefix)/H12
+      App.importUebernehmen().finally(() => { if(btn) btn.disabled = false; });
+    });
     document.querySelectorAll("[data-unbekannt]").forEach(sel =>
       sel.addEventListener("change", e => App.importZuordnen(e.target.dataset.unbekannt, e.target.value)));
     document.querySelectorAll("[data-konflikt]").forEach(btn =>
@@ -7418,7 +7426,7 @@ const View = {
         <div class="hint">Vorschlag je Rohstoff mit Quelle und Stand — nur angehakte Zeilen werden geschrieben.</div>
         ${zeilen || '<div class="hint">Keine Vorschläge erhalten.</div>'}
         <div class="actions" style="margin-top:.8rem">
-          <button id="rechercheUebernehmen">Übernehmen</button>
+          <button id="rechercheUebernehmen"${st.laeuft ? " disabled" : ""}>Übernehmen</button>
           <button class="ghost" id="rechercheAbbrechen">Abbrechen</button>
         </div>
       </div>
@@ -7430,7 +7438,10 @@ const View = {
     el("#btnRechercheSchliessen") && el("#btnRechercheSchliessen").addEventListener("click", () => App.rechercheSchliessen());
     document.querySelectorAll("[data-recherche]").forEach(cb =>
       cb.addEventListener("change", e => App.rechercheEntscheiden(e.target.dataset.recherche, e.target.checked)));
-    el("#rechercheUebernehmen") && el("#rechercheUebernehmen").addEventListener("click", () => App.rechercheUebernehmen());
+    el("#rechercheUebernehmen") && el("#rechercheUebernehmen").addEventListener("click", (e) => {
+      const btn = e.currentTarget; btn.disabled = true;   // AP-0306 (libarius-codefix)/H12
+      App.rechercheUebernehmen().finally(() => { if(btn) btn.disabled = false; });
+    });
     el("#rechercheAbbrechen") && el("#rechercheAbbrechen").addEventListener("click", () => App.rechercheSchliessen());
   }
 };
@@ -9153,7 +9164,59 @@ async function selfTest(){
             && gwOk.zellen["Aliase!A2"] === "Weizenmehl" && gwOk.log.slice(0, 2).join() === "backup:/R,backup:/S"],
         ["AP0302-10 fremder eTag bei Rohstoffe.xlsx, zu lange Zelle oder falsches Blatt: gar nichts geschrieben, kein Backup",
           k.erg.ergebnis === "konflikt" && k.erg.stufe === "rohstoffe" && lang.erg.stufe === "plan" && falsch.erg.stufe === "plan"
-            && [gwK, gwLang, gwBlatt].every(g => g.log.length === 0)]
+            && [gwK, gwLang, gwBlatt].every(g => g.log.length === 0)],
+        ["AP0302-11 nächste freie Zeile übergeht leere Zeilen am Ende (zurückgesetzter Import lässt keine Lücke)",
+          naechsteFreieZeile(XLSX.utils.aoa_to_sheet([["K"],["a"],[null],["b"],[""],[null]])) === 5
+            && naechsteFreieZeile(XLSX.utils.aoa_to_sheet([["K"]])) === 2 && naechsteFreieZeile(undefined) === 2]
+      ];
+    })()),
+    // ---- AP-0306 (libarius-codefix): Tab-Zustand und Doppelklick ----
+    ...(await (async () => {
+      const rz = (id, mehl, entwicklung) => ({ id, name:"N" + id, entwicklung: entwicklung || null, phasen:[{ name:"P", zutaten:[{ name:"Mehl", prozent:mehl, einheit:"g" }], schritte:[] }] });
+      const tab = (id, extra) => ({ rezeptId:id, faktor:1, zutatenEditor:null, entw:null, ...(extra || {}) });
+      const A = tab("A", { faktor:3, zutatenEditor:{ rezeptId:"A", phasen:[], vorschauBestaetigt:true, konflikt:null } });
+      const B = tab("B", { faktor:2, entw:{ spalten:[] } }), C = tab("C"), D = tab("D", { zutatenEditor:{ rezeptId:"D", phasen:["mein"], vorschauBestaetigt:true, konflikt:null }, entw:{ spalten:[] } });
+      const erg = offeneNeuBinden([A, B, C, D], 1, [rz("A",1), rz("B",1), rz("C",1), rz("D",1)], [rz("A",1), rz("B",1), rz("D",0.9,{ versionen:[] })]);
+      const letzter = offeneNeuBinden([A, C], 1, [rz("A",1), rz("C",1)], [rz("A",1)]);
+      const keiner = offeneNeuBinden([C], 0, [rz("C",1)], []);
+      // H14/H12: Tab A speichert langsam, der Nutzer steht laengst in Tab B
+      const sicher = Object.fromEntries(["offene", "aktivIdx", "rezepte", "rezepteWorkbook"].map(k => [k, Store[k]]));
+      const ansicht = { meldung: View.meldung, rezept: View.rezept, liste: View.liste };
+      const verf = Data.verfuegbar, met = Data.getItemMeta, bak = Data.backup, upd = Data.updateCell, ms = msalApp;
+      const eTagAlt = Store.rezepteETag, blattAlt = Store.rezepteSheetName; let backups = 0, edA, edB, tA, tB;
+      try{
+        const kopf = ["Rezept-ID","Name","Phasen (JSON)","Geändert"];
+        const mk = id => ({ ...Model.aufloesen([rz(id, 1)], BEISPIEL_ROHSTOFFE).rezepte[0], basisMengeG:1000, basisName:BEISPIEL_ROHSTOFFE[0].name, _raw:{ spalten:kopf, zeile:1, werte:[] } });
+        const phasen = [{ name:"P", zutaten:[{ name:BEISPIEL_ROHSTOFFE[0].name, prozent:1, einheit:"g" }], schritte:[{ nr:1, text:"Mischen" }] }];
+        edA = { rezeptId:"T-A", phasen, vorschauBestaetigt:true, konflikt:null }; edB = { ...edA, rezeptId:"T-B" };
+        tA = tab("T-A", { zutatenEditor:edA, faktor:2 }); tB = tab("T-B", { zutatenEditor:edB, faktor:5 });
+        Object.assign(Store, { rezepte:[mk("T-A"), mk("T-B")], offene:[tA, tB], aktivIdx:0, rezepteETag:"E1", rezepteSheetName:"Rezepte",
+          rezepteWorkbook:{ SheetNames:["Rezepte"], Sheets:{ Rezepte: XLSX.utils.aoa_to_sheet([kopf]) } } });
+        msalApp = { getActiveAccount: () => ({ username:"selftest" }) };
+        const warten = () => new Promise(r => setTimeout(r, 5));
+        Object.assign(Data, { verfuegbar: () => true, getItemMeta: async () => { await warten(); return { eTag:"E1" }; },
+          backup: async () => { backups++; await warten(); }, updateCell: async () => { await warten(); return true; } });
+        View.meldung = () => {}; View.rezept = () => {}; View.liste = () => {};
+        const p1 = App.zutatenEditorSpeichern(), p2 = App.zutatenEditorSpeichern();
+        Store.aktivIdx = 1;
+        await Promise.all([p1, p2]);
+      }finally{
+        Object.assign(Store, sicher, { rezepteETag:eTagAlt, rezepteSheetName:blattAlt }); Object.assign(View, ansicht);
+        Object.assign(Data, { verfuegbar:verf, getItemMeta:met, backup:bak, updateCell:upd }); msalApp = ms;
+      }
+      return [
+        ["AP0306-1 H13 Neuladen: Tabs, Skalierung und Editor bleiben, der aktive Tab bleibt aktiv",
+          erg.offene[0] === A && A.faktor === 3 && A.zutatenEditor.vorschauBestaetigt === true && A.zutatenEditor.konflikt === null
+            && erg.offene[erg.aktivIdx] === B && B.faktor === 2 && B.entw !== null],
+        ["AP0306-2 H13 nicht mehr vorhandenes Rezept: nur dieser Tab geschlossen, mit Name gemeldet",
+          erg.offene.length === 3 && !erg.offene.includes(C) && erg.geschlossen.join() === "NC"
+            && letzter.offene[letzter.aktivIdx] === A && keiner.aktivIdx === -1 && keiner.offene.length === 0],
+        ["AP0306-3 extern geändertes Rezept bei offenem Editor: Eingaben bleiben, Konfliktdialog statt stillem Überschreiben",
+          D.zutatenEditor.phasen[0] === "mein" && D.zutatenEditor.konflikt !== null && D.zutatenEditor.vorschauBestaetigt === false
+            && D.entw === null && erg.editorKonflikt.join() === "ND"],
+        ["AP0306-4 H14 langsames Speichern in Tab A lässt Editor und Skalierung von Tab B stehen",
+          tA.zutatenEditor === null && tB.zutatenEditor === edB && tB.faktor === 5],
+        ["AP0306-5 H12 zweimal Speichern löst genau einen Vorgang aus", backups === 1]
       ];
     })()),
     // ---- AP-0308 Entwicklungsmodus Hauptansicht — Testblock (7 Fälle) ----
@@ -10694,14 +10757,18 @@ function workbookZellwert(workbook, sheetName, addr){
   return zelle && zelle.v != null ? zelle.v : null;
 }
 
-// AP-0301/K1: Import zellgenau statt Ganzdatei-PUT — dasselbe Muster wie protokollSchreiben()
-// oben: eTag pruefen, Backup, dann je Zeile die einzelnen Zellen setzen. Getrennt fuer
-// Rezepte.xlsx (neue Rezeptzeilen + Versions-Updates bestehender Zeilen) und Rohstoffe.xlsx
-// (Alias-Zeilen), weil beide Dateien ihren eigenen eTag und ihre eigene Konflikterkennung haben —
-// bei eTag-Abweichung bricht der jeweilige Teil ab, OHNE etwas zu schreiben (Abnahmekriterium 2).
-// rezWorkbook/rohWorkbook werden dabei lokal mitgefuehrt (Import.anhaengen()/aliasAnhaengen()
-// haengen die neue Zeile an "!ref" an, Umsetzungsschritt 1) — reine Funktion, kein Store/DOM,
-// darum ueber eine gemockte Graph-Schicht testbar (siehe selfTest()).
+// Erste Excel-Zeile hinter dem letzten Inhalt. Nicht aus "!ref": das zaehlt auch leere Zeilen mit
+// (Formatierung, zurueckgesetzter Import) und liesse eine Luecke im Bestand entstehen.
+function naechsteFreieZeile(sheet){
+  const aoa = sheet && sheet["!ref"] ? XLSX.utils.sheet_to_json(sheet, { header:1, raw:true, defval:null, blankrows:true, range:0 }) : [];
+  let n = aoa.length;
+  while(n > 1 && aoa[n - 1].every(v => v == null || v === "")) n--;
+  return Math.max(n, 1) + 1;
+}
+
+// AP-0301/K1: Import zellgenau statt Ganzdatei-PUT — Rezepte.xlsx (neue Zeilen + Versions-Updates)
+// und Rohstoffe.xlsx (Alias-Zeilen) mit je eigenem eTag. Kein Store/DOM, darum ueber eine gemockte
+// Graph-Schicht testbar (siehe selfTest()).
 // AP-0302 (libarius-codefix): erst alles planen und pruefen (Spalten, Laenge, beide eTags), dann
 // beide Backups, dann alle Zellen in einem Zug ueber zellenSchreiben() — ganz oder gar nicht. Die
 // lokalen Workbooks werden erst nach dem Erfolg nachgefuehrt. versionRezepte: [{ rz, entwicklung }].
@@ -10720,7 +10787,7 @@ async function importSchreiben(gateway, {
     if(fehlt.length) return planFehler("Blatt «" + rezSheetName + "» ist kein Rezepteblatt (es fehlt " + fehlt.join(", ") + ")");
     if(neueRezepte.some(rz => rz.entwicklung) && !header.includes("Entwicklung (JSON)"))
       return planFehler("Spalte «Entwicklung (JSON)» fehlt, die Versionen gingen verloren");
-    let zeileExcel = XLSX.utils.decode_range(sheet["!ref"]).e.r + 2;   // naechste freie Excel-Zeile (Kopf = Zeile 1)
+    let zeileExcel = naechsteFreieZeile(sheet);
     for(const rz of neueRezepte){
       Import.rezeptZeile(header, rz).forEach((wert, c) => {
         if(wert != null) ziele.push({ pfad: rezeptePfad, sheet: rezSheetName, addr: XLSX.utils.encode_col(c) + zeileExcel, neu: wert, alt: null, wer: rz.name });
@@ -10739,7 +10806,7 @@ async function importSchreiben(gateway, {
   }
   if(mitAliasen){
     const sheet = rohWorkbook.Sheets["Aliase"];
-    let zeileExcel = sheet && sheet["!ref"] ? XLSX.utils.decode_range(sheet["!ref"]).e.r + 2 : 2;
+    let zeileExcel = naechsteFreieZeile(sheet);
     for(const a of neueAliase){
       [a.variante, a.ziel, a.datum].forEach((wert, c) =>
         ziele.push({ pfad: rohstoffePfad, sheet: "Aliase", addr: XLSX.utils.encode_col(c) + zeileExcel, neu: wert, alt: null, wer: a.variante }));
@@ -10768,10 +10835,9 @@ async function importSchreiben(gateway, {
   if(!erg.ok) return { ergebnis:"fehler", stufe: erg.ziel.sheet === "Aliase" ? "alias" : "rezept",
     meldung: erg.ziel.wer + ": " + erg.meldung, zurueckgerollt: erg.zurueckgerollt, offen: erg.offen };
 
-  neueRezepte.forEach(rz => Import.anhaengen(rezWorkbook, rezSheetName, rz));
-  versionRezepte.forEach(v => workbookZelleNachfuehren(rezWorkbook, rezSheetName,
-    Model.zelladresse(v.rz._raw.spalten, "Entwicklung (JSON)", v.rz._raw.zeile + 1), JSON.stringify(v.entwicklung)));
-  neueAliase.forEach(a => Import.aliasAnhaengen(rohWorkbook, a.variante, a.ziel, a.datum));
+  if(mitAliasen && !rohWorkbook.Sheets["Aliase"])
+    XLSX.utils.book_append_sheet(rohWorkbook, XLSX.utils.aoa_to_sheet([aliasKopf]), "Aliase");
+  ziele.forEach(z => workbookZelleNachfuehren(z.sheet === "Aliase" ? rohWorkbook : rezWorkbook, z.sheet, z.addr, z.neu));
 
   const eTagNeu = async (pfad) => { try{ return (await gateway.getItemMeta(pfad)).eTag; }catch(e){ return null; } };
   return { ergebnis:"ok",
@@ -10945,6 +11011,7 @@ const App = {
       // nach fehlerhaft, statt den ganzen Ladevorgang abzubrechen — mit den JSON-Fehlern aus
       // parseRezepte() zusammengefuehrt, dieselbe Anzeige (View §…, "fehlerhaft (Zeile …)").
       const aufgeloest = Model.aufloesen(rezepte, rohstoffe);
+      const alteRezepte = Store.rezepte;
       Store.rezepte = aufgeloest.rezepte;
       Store.rezepteFehlerhaft = [...fehlerhaft, ...aufgeloest.fehlerhaft];
       Store.rezepteWorkbook = rezWb; Store.rezepteSheetName = rezSheetName;
@@ -10965,9 +11032,22 @@ const App = {
       // offene Tabs der Beispieldaten passen zu keiner rezeptId des neuen Bestands mehr und
       // fallen still weg (kein Fehler, §2.5); danach die fuer DIESEN Geraet gemerkten Tabs neu
       // oeffnen, "solange keine Datenbank geladen ist, werden Tabs erst nach dem Laden hergestellt".
-      Store.offene = []; Store.aktivIdx = -1;
-      View.liste();
-      App.offeneWiederherstellen();
+      // AP-0306 (libarius-codefix)/H13: das gilt nur beim Wechsel der Datenbank. Wird dieselbe neu
+      // geladen (Recherche, Konflikt), bleiben Tabs, Skalierung und Editor stehen.
+      const quelle = name + "|" + CONFIG.rezeptePfad;
+      let gebunden = null;
+      if(Store.bestandQuelle === quelle && Store.offene.length){
+        gebunden = offeneNeuBinden(Store.offene, Store.aktivIdx, alteRezepte, Store.rezepte);
+        Store.offene = gebunden.offene; Store.aktivIdx = gebunden.aktivIdx;
+        View.liste();
+        View.rezept(); View.tabs(); View.sprungblock();
+        App.offeneSpeichern();
+      }else{
+        Store.offene = []; Store.aktivIdx = -1; Store.batchForm = null;
+        View.liste();
+        App.offeneWiederherstellen();
+      }
+      Store.bestandQuelle = quelle;
       View.menue();
       if(Store.rezepteFehlerhaft.length){
         View.meldung(Store.rezepteFehlerhaft.length + " Rezept(e) mit ungültigem JSON übersprungen — in der Liste markiert, restliche Rezepte geladen.",
@@ -10976,6 +11056,11 @@ const App = {
         View.meldung("Rezepte und Rohstoffe aus OneDrive geladen.", "ok");
       }
       if(miseMeldung) View.meldung(miseMeldung.text, miseMeldung.art, "Korrekturen");
+      if(gebunden && gebunden.geschlossen.length)
+        View.meldung("Nicht mehr im Bestand, Tab geschlossen: " + gebunden.geschlossen.join(", ") + ".", "warn", "Rezept fehlt");
+      if(gebunden && gebunden.editorKonflikt.length)
+        View.meldung("Extern geändert, während der Editor offen war: " + gebunden.editorKonflikt.join(", ")
+          + ". Deine Eingaben sind erhalten, bitte im Editor abgleichen.", "warn", "Konflikt erkannt");
       if(blattHinweise.length) View.meldung(blattHinweise.join(" "), "warn", "Blattname");
       return true;
     }catch(e){
@@ -11370,7 +11455,7 @@ const App = {
   // Verbindung pruefen -> eTag-Konflikt pruefen -> Backup -> Zell-Update -> eTag neu lesen,
   // bei jedem Fehler rollt rz.phasen vollstaendig zurueck.
   async korrekturenUebernehmenBestaetigt(){
-    const rz = Store.aktuellesRezept;
+    const rz = Store.aktuellesRezept, tab = Store.offene[Store.aktivIdx];   // AP-0306/H14: nach dem await nur noch tab.…
     if(!rz) return;
     const kx = Korrekturen.get(rz.id);
     const keys = Object.keys(kx.zutaten);
@@ -11394,7 +11479,7 @@ const App = {
     const verbunden = Store.rezepteWorkbook && Data.verfuegbar() && msalApp.getActiveAccount();
     if(!verbunden){
       rz.phasen = altePhasen; Model.aufloesen([rz], Store.rohstoffe);
-      Store.korrekturUebernehmenOffen = false;
+      tab.korrekturUebernehmenOffen = false;
       View.meldung("Übernahme braucht eine OneDrive-Verbindung — ohne sie bleibt nichts dauerhaft gespeichert, "
         + "die Korrekturen bleiben unverändert stehen.", "warn", "Nicht übernommen");
       View.rezept();
@@ -11411,7 +11496,7 @@ const App = {
         const meta = await Data.getItemMeta(CONFIG.rezeptePfad);
         if(meta.eTag !== Store.rezepteETag){
           rz.phasen = altePhasen; Model.aufloesen([rz], Store.rohstoffe);
-          Store.korrekturUebernehmenOffen = false;
+          tab.korrekturUebernehmenOffen = false;
           View.meldung("Rezepte.xlsx wurde zwischenzeitlich extern geändert — Bestand wird neu geladen. "
             + "Bitte erneut übernehmen.", "warn", "Konflikt erkannt");
           const konto = msalApp.getActiveAccount();
@@ -11436,7 +11521,7 @@ const App = {
       kx.uebernommen = [...(kx.uebernommen || []), { ts: new Date().toISOString(), ziel: "Rezept", werte: kx.zutaten }];
       kx.zutaten = {};
       Korrekturen.speichern(rz.id);
-      Store.korrekturUebernehmenOffen = false;
+      tab.korrekturUebernehmenOffen = false;
       View.meldung(keys.length + " Korrektur(en) ins Rezept übernommen, Backup angelegt.", "ok", "Übernommen");
       View.rezept();
       View.liste();
@@ -11565,7 +11650,7 @@ const App = {
   // Speichern genau einmal: speichert-Sperre VOR dem ersten await; bei Konflikt/Fehler bleibt
   // das Formular mit den Eingaben offen (Meldung kommt aus batchDefinitionSpeichern).
   async batchFormSpeichern(){
-    const form = Store.batchForm, rz = Store.aktuellesRezept;
+    const form = Store.batchForm, rz = Store.aktuellesRezept, tab = Store.offene[Store.aktivIdx];   // AP-0306/H14
     if(!form || form.speichert || !rz || rz.id !== form.rezeptId) return;
     const r = Model.batchFormPruefen(rz, form.batchG, form.portionen, Calc.schwundAktuell(rz.protokoll));
     if(!r.ok){ View.meldung(r.fehler.join(" ") + " Nichts gespeichert.", "err", "Eingabe prüfen"); View.rezept(); return; }
@@ -11591,7 +11676,7 @@ const App = {
     }
     catch(e){ View.meldung("Speichern fehlgeschlagen: " + e.message, "err", "Fehler beim Speichern"); }
     form.speichert = false;
-    if(ok){ Store.batchForm = null; Store.faktor = 1; }
+    if(ok){ if(Store.batchForm === form) Store.batchForm = null; tab.faktor = 1; }
     if(Store.aktuellesRezept) View.rezept();
   },
 
@@ -11703,11 +11788,12 @@ const App = {
   // Bei jedem Fehlschlag (Konflikt, Netzfehler) wird der Store-Eintrag zurueckgenommen — nie
   // ein Erfolg vortaeuschen, den OneDrive nicht hat.
   async protokollSpeichern(rz, eintrag){
+    const tab = Store.offene.find(t => t.rezeptId === rz.id) || {};   // AP-0306/H14
     const vorher = rz.protokoll;
     rz.protokoll = [...vorher, eintrag];
     const verbunden = Store.rezepteWorkbook && Data.verfuegbar() && msalApp.getActiveAccount();
     if(!verbunden){
-      Store.protokollEintrag = null;
+      tab.protokollEintrag = null;
       View.meldung("Eintrag erfasst — nur in dieser Sitzung, keine OneDrive-Verbindung.", "warn", "Nicht dauerhaft gespeichert");
       View.rezept();
       return;
@@ -11738,7 +11824,7 @@ const App = {
 
     if(ergebnis.ergebnis === "konflikt"){
       rz.protokoll = vorher;
-      Store.protokollEintrag = null;
+      tab.protokollEintrag = null;
       View.meldung("Rezepte.xlsx wurde zwischenzeitlich extern geändert — Bestand wird neu geladen. "
         + "Eintrag bitte erneut erfassen.", "warn", "Konflikt erkannt");
       const konto = msalApp.getActiveAccount();
@@ -11757,7 +11843,7 @@ const App = {
     // Zellen nachfuehren, damit es nicht wieder von der OneDrive-Datei auseinanderlaeuft.
     ergebnis.geschrieben.forEach(g => workbookZelleNachfuehren(Store.rezepteWorkbook, Store.rezepteSheetName, g.addr, g.wert));
     Store.rezepteETag = ergebnis.neuerETag;
-    Store.protokollEintrag = null;
+    tab.protokollEintrag = null;
     View.meldung("Verfahrensprotokoll-Eintrag gespeichert, Backup in " + (CONFIG.backupOrdner || "/Backups") + " angelegt."
       + (ergebnis.nebenfehler.length ? " Hinweis: Spalte(n) " + ergebnis.nebenfehler.join(", ") + " konnten nicht mitaktualisiert werden — Protokoll selbst ist gespeichert." : ""),
       ergebnis.nebenfehler.length ? "warn" : "ok", "Gespeichert");
@@ -11884,7 +11970,7 @@ const App = {
   // §3 Schritt 3-8. "Jetzt speichern" (nach der Vorschau) ruft dies auf; die "Meine Fassung
   // speichern"-Aktion des Konfliktdialogs ebenfalls (mit bereits bestaetigter Vorschau).
   async zutatenEditorSpeichern(){
-    const ed = Store.zutatenEditor, rz = Store.aktuellesRezept;
+    const ed = Store.zutatenEditor, rz = Store.aktuellesRezept, tab = Store.offene[Store.aktivIdx];   // AP-0306/H14
     if(!ed || !rz || ed.rezeptId !== rz.id || !ed.vorschauBestaetigt) return;
     const normPhasen = Editor.normalisiert(ed.phasen);
     const pruefung = Editor.pruefen(normPhasen, rz);
@@ -11895,7 +11981,7 @@ const App = {
     if(!verbunden){
       rz.phasen = normPhasen;
       Model.aufloesen([rz], Store.rohstoffe);
-      Store.zutatenEditor = null;
+      tab.zutatenEditor = null;
       View.meldung("Änderungen bleiben in dieser Sitzung erhalten, ohne OneDrive-Verbindung wird nichts gespeichert.",
         "warn", "Nicht dauerhaft gespeichert");
       View.rezept();
@@ -11953,7 +12039,7 @@ const App = {
     rz.phasen = normPhasen;
     Model.aufloesen([rz], Store.rohstoffe);
     Store.rezepteETag = ergebnis.neuerETag;
-    Store.zutatenEditor = null;
+    tab.zutatenEditor = null;
     Entwurf.verwerfen(rz.id);
     View.meldung("Rezept gespeichert, Backup in " + (CONFIG.backupOrdner || "/Backups") + " angelegt."
       + (ergebnis.nebenfehler ? ' Hinweis: Spalte „Geändert“ konnte nicht mitaktualisiert werden.' : ""),
@@ -12778,8 +12864,17 @@ const App = {
   // AP-0302 (libarius-codefix): der Bestand dieser Sitzung (Store.rezepte, Aliase) aendert sich erst,
   // wenn OneDrive alles angenommen hat. Bei Konflikt oder Fehler bleibt der Dialog mit allen
   // Entscheidungen offen und der Bestand wird neu geladen.
+  // AP-0306 (libarius-codefix)/H12: die Sperre haengt am Vorgang (st.laeuft), nicht nur am Knopf —
+  // ein Neuzeichnen des Dialogs waehrend des Schreibens legt sonst einen frischen, offenen Knopf an.
   async importUebernehmen(){
     const st = Store.import;
+    if(!st || st.laeuft) return;
+    st.laeuft = true;
+    try{ await App.importUebernehmenLauf(st); }
+    finally{ st.laeuft = false; if(Store.import === st) View.import(); }
+  },
+
+  async importUebernehmenLauf(st){
     const heute = heutigesDatumLokal();
 
     const neueAliase = [];
@@ -12806,13 +12901,14 @@ const App = {
       Model.aufloesen(neue, Store.rohstoffe);
       Store.rezepte = [...Store.rezepte, ...neue];
     };
-    const neuLaden = async () => { await App.datenLaden(msalApp.getActiveAccount()); App.importNeuAbgleichen(); };
+    // Gelingt das Neuladen nicht, meldet datenLaden das selbst.
+    const neuLaden = async () => { await App.datenLaden(msalApp.getActiveAccount()); if(Store.import === st) App.importNeuAbgleichen(); };
 
     if(!(Store.rezepteWorkbook && Store.rohstoffeWorkbook)){
       inSitzungUebernehmen();
       View.meldung(st.rezepte.length + " Rezept(e) importiert (nur im Speicher dieser Sitzung — keine OneDrive-Verbindung).",
         "warn", "Import übernommen");
-      App.importSchliessen();
+      if(Store.import === st) App.importSchliessen();
       View.liste();
       return;
     }
@@ -12839,7 +12935,7 @@ const App = {
       Store.rezepteETag = ergebnis.neuerRezepteETag;
       Store.rohstoffeETag = ergebnis.neuerRohstoffeETag;   // AP-0301/M15
       View.meldung(st.rezepte.length + " Rezept(e) importiert und nach OneDrive geschrieben.", "ok", "Import übernommen");
-      App.importSchliessen();
+      if(Store.import === st) App.importSchliessen();
       View.liste();
       return;
     }
@@ -12918,6 +13014,13 @@ const App = {
 
   async rechercheUebernehmen(){
     const st = Store.recherche;
+    if(!st || st.laeuft) return;   // AP-0306 (libarius-codefix)/H12
+    st.laeuft = true;
+    try{ await App.rechercheUebernehmenLauf(st); }
+    finally{ st.laeuft = false; if(Store.recherche === st) View.recherche(); }
+  },
+
+  async rechercheUebernehmenLauf(st){
     const akzeptiert = st.vorschlaege.filter(v => st.entscheidung[v.name] && v.gefunden !== false);
     if(!akzeptiert.length){ App.rechercheSchliessen(); return; }
     if(!Store.rohstoffeWorkbook){
@@ -12966,6 +13069,21 @@ const App = {
     if(Store.aktuellesRezept) View.rezept();
   }
 };
+
+// AP-0306 (libarius-codefix)/H12: jede schreibende Aktion laeuft je Rezept hoechstens einmal
+// gleichzeitig. Der gesperrte Knopf allein reicht nicht — jedes View.rezept() waehrend des Schreibens
+// (z. B. Tabwechsel hin und zurueck) zeichnet einen neuen, offenen Knopf. Ein zweiter Aufruf bekommt
+// das Promise des laufenden.
+function einmalJeRezept(fn){
+  const laeuft = new Map();
+  return (...args) => {
+    const rz = Store.aktuellesRezept, id = rz ? rz.id : null;
+    if(!laeuft.has(id)) laeuft.set(id, Promise.resolve(fn(...args)).finally(() => laeuft.delete(id)));
+    return laeuft.get(id);
+  };
+}
+["korrekturenUebernehmenBestaetigt", "zutatenEditorSpeichern", "protokollSpeichern", "entwUebernehmenBestaetigt", "entwVariantenSichern"]
+  .forEach(n => { App[n] = einmalJeRezept(App[n]); });
 
 // MSAL 5.x holt die Antwort aus dem Popup NICHT per URL-Polling ab. Die Seite auf der
 // redirectUri muss die mitgelieferte Redirect-Bridge ausfuehren: sie schickt die Antwort per
