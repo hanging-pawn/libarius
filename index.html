@@ -10548,6 +10548,21 @@ async function selfTest(){
     ["LIBAR146-4 Zahlenfelder der Skalierung mit inputmode: zielBasis/zielPortionen numeric",
       View.rezept.toString().includes('id="zielBasis" type="number" inputmode="numeric"')
         && View.rezept.toString().includes('id="zielPortionen" type="number" inputmode="numeric"')],
+    // LIBAR-39 (Zusatz): Der Neuaufbau der Ansicht ersetzt das Feld, in das gerade getippt wird, nicht.
+    ["LIBAR39-1 Skalieren behält das aktive Zahlenfeld samt getipptem Wert (Cursor springt nicht an den Anfang)", (() => {
+      const box = document.createElement("div"), sicher = { rezept: View.rezept, faktor: Store.faktor, aktiv: document.activeElement };
+      const feld = wert => { box.innerHTML = `<input id="libar39Feld" type="number" value="${wert}">`; return box.firstChild; };
+      document.body.append(box);
+      try{
+        const alt = feld("12"); alt.focus();
+        View.rezept = () => { feld("10"); };
+        App.skalieren(Store.faktor);
+        return box.firstChild === alt && alt.value === "12" && document.activeElement === alt;
+      }finally{
+        View.rezept = sicher.rezept; Store.faktor = sicher.faktor; box.remove();
+        if(sicher.aktiv && sicher.aktiv.focus) sicher.aktiv.focus();
+      }
+    })()],
     // LIBAR-183/REQ-210, 231, 301: Zutatenverzeichnis und etikett/1.
     ...(() => {
       const z = (name, prozent) => ({ name, nameKey: name.toLowerCase(), prozent, einheit:"g" });
@@ -11409,13 +11424,18 @@ const App = {
   },
 
   skalieren(f){
+    // LIBAR-39 (Zusatz 18.10.2026): Das Feld, in das getippt wird, bleibt dasselbe Element. Ein
+    // neu gebautes Zahlenfeld setzt den Cursor an den Anfang (aus «12» wurde «21»), weil
+    // type=number keine Cursorposition preisgibt, und zeigte den gerundeten statt getippten Wert.
     const aktiv = document.activeElement;
-    const id = aktiv && aktiv.id, pos = aktiv && aktiv.selectionStart;
+    const id = aktiv && aktiv.id;
     Store.faktor = f;
     View.rezept();
     if(id){
       const neu = document.getElementById(id);
-      if(neu){ neu.focus(); try{ neu.setSelectionRange(pos,pos); }catch(e){} }
+      if(neu && neu !== aktiv && aktiv.tagName === "INPUT" && neu.tagName === "INPUT") neu.replaceWith(aktiv);
+      const ziel = document.getElementById(id);
+      if(ziel) ziel.focus();
     }
   },
 
